@@ -79,7 +79,7 @@ pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_modul
         (".bazelversion", format!("{bazel_version}\n")),
         (
             ".bazelrc",
-            "build --@rules_rust//rust/toolchain/channel=nightly\nbuild --incompatible_strict_action_env\nbuild --sandbox_default_allow_network=false\ntest --test_output=errors\n# Where Rattle is on this machine (rtide writes it; git ignores it).\ntry-import %workspace%/user.bazelrc\n".into(),
+            "build --@rules_rust//rust/toolchain/channel=nightly\nbuild --incompatible_strict_action_env\n# One cache for every project: a new one reuses the standard library's proofs.\nbuild --disk_cache=~/.cache/rtide/bazel\nbuild --sandbox_default_allow_network=false\ntest --test_output=errors\n# Where Rattle is on this machine (rtide writes it; git ignores it).\ntry-import %workspace%/user.bazelrc\n".into(),
         ),
         ("user.bazelrc", user_bazelrc(rattle_home)),
         (".gitignore", "/bazel-*\n/MODULE.bazel.lock\n/user.bazelrc\n".into()),
@@ -332,6 +332,7 @@ mod tests {
         assert_eq!((t[0].label.as_str(), t[0].kind, t.last().unwrap().label.as_str(), t.last().unwrap().kind), ("//:demo", Kind::Binary, "//:tests", Kind::Test));
         assert_eq!(link(Some(get("user.bazelrc")), get("MODULE.bazel"), "/opt/rattle"), Link::Ok);
         assert!(get("MODULE.bazel").contains("register_toolchains(\"@rust_toolchains//:all\")"));
+        assert!(get(".bazelrc").contains("build --disk_cache=~/.cache/rtide/bazel\n"), "projects share proofs");
         assert!(get("proofs/Lib.antt").contains("as default_tactic"));
     }
 
