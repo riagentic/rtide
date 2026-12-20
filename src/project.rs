@@ -208,6 +208,26 @@ pub fn is_mode_build(label: &str, all: &[Target]) -> bool {
     [Mode::Unproved, Mode::Release].iter().any(|&m| label.strip_suffix(suffix(m)).is_some_and(|base| all.iter().any(|t| t.label == base)))
 }
 
+/// A new name for a file or folder, in the same folder: refused when empty,
+/// a path, or unchanged.
+pub fn check_new_name(old: &str, new: &str) -> Result<(), String> {
+    match new.trim() {
+        "" => Err("Give it a name.".into()),
+        n if n.contains('/') || n == "." || n == ".." => Err("A name only, without /.".into()),
+        n if n == old => Err("That's its name already.".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Where `path` is once `from` is renamed (moved) to `to`: itself, or
+/// inside that folder; `None` when it is neither.
+pub fn moved(path: &str, from: &str, to: &str) -> Option<String> {
+    if path == from {
+        return Some(to.to_string());
+    }
+    path.strip_prefix(from).filter(|rest| rest.starts_with('/')).map(|rest| format!("{to}{rest}"))
+}
+
 /// One row of the file tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -288,6 +308,17 @@ pub fn bazel_args(action: Action, target: Option<&str>) -> Result<Vec<String>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_check_the_name_and_follow_the_open_file() {
+        assert!(check_new_name("a.rt", "b.rt").is_ok());
+        for bad in ["", "  ", "x/y", "..", "a.rt"] {
+            assert!(check_new_name("a.rt", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(moved("/p/src/a.rt", "/p/src/a.rt", "/p/src/b.rt").as_deref(), Some("/p/src/b.rt"));
+        assert_eq!(moved("/p/src/a.rt", "/p/src", "/p/lib").as_deref(), Some("/p/lib/a.rt"));
+        assert_eq!(moved("/p/srcx/a.rt", "/p/src", "/p/lib"), None, "a name that only starts the same");
+    }
 
     #[test]
     fn modes_build_their_own_targets() {

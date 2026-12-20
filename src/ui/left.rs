@@ -1,10 +1,11 @@
 //! The left sidebar: the project list, and the open project's files.
-use super::{NEW_PROJECT, PROJ, open_project, refresh, reveal};
+use super::{BUF, Buffer, NEW_PROJECT, PROJ, open_project, refresh, reveal, save};
 use crate::Left;
 use crate::prelude::*;
 use crate::project::{self, Row};
 use crate::sys;
 use aio::kit::{Button, EmptyState, Field, Input, Modal, Tab, Tabs, Tone, Variant, toast};
+use aio::ui::window;
 
 #[component]
 pub fn Sidebar() -> View {
@@ -93,6 +94,8 @@ fn Files() -> View {
                 }
             }
             NewFile { open: adding }
+            RenameFile {}
+            DeleteFile {}
         }
     }
 }
@@ -115,9 +118,109 @@ fn TreeRow(row: Row) -> View {
             button { class: if selected.get() { "node active" } else { "node" }, style: "{pad}", role: "treeitem", "data-t": "file-{row.path}",
                 "aria-expanded": is_dir.then(|| row.open.to_string()),
                 onclick: move |_| if is_dir { act!(toggle_dir(rel.clone())); } else { act!(open_file(Some(full.clone()))); },
+                onkeydown: {
+                    let rel = row.path.clone();
+                    move |e: KeyboardEvent| match e.key().to_string().as_str() {
+                        "F2" => { e.prevent_default(); RENAME.set(Some(rel.clone())); }
+                        "Delete" => { e.prevent_default(); DELETE.set(Some(rel.clone())); }
+                        _ => {}
+                    }
+                },
                 span { class: if is_dir { "chev dir" } else { "chev" }, aria_hidden: "true", "{icon}" }
                 span { class: "name", "{row.name}" }
             }
+        }
+    }
+}
+
+/// The file or folder (relative path) F2 renames, and the one Delete trashes.
+static RENAME: Global<Option<String>> = Global::new(|| None);
+static DELETE: Global<Option<String>> = Global::new(|| None);
+
+/// After `from` moved to `to` (or went, `to` None): the editor follows it,
+/// and never writes the old path back.
+fn follow(from: &str, to: Option<&str>) {
+    let Some(open) = untrack(ide).open.clone() else { return };
+    let now = match (to, project::moved(&open, from, to.unwrap_or(from))) {
+        (_, None) => return,
+        (Some(_), moved) => moved,
+        (None, Some(_)) => None,
+    };
+    BUF.set(Buffer::default());
+    act!(open_file(now));
+}
+
+/// F2: a new name, in the same folder.
+#[component]
+fn RenameFile() -> View {
+    let name = signal(String::new);
+    let problem = signal(String::new);
+    effect(move || {
+        let r = RENAME.get();
+        name.set(r.as_deref().map(|r| r.rsplit('/').next().unwrap_or(r).to_string()).unwrap_or_default());
+        problem.set(String::new());
+        if r.is_some() {
+            window::focus("[data-t=renameTo]");
+        }
+    });
+    let close = || RENAME.set(None);
+    let rename = move || {
+        let Some(rel) = RENAME.get_untracked() else { return };
+        let root = PROJ.with_untracked(|p| p.root.clone());
+        let (dir, old) = rel.rsplit_once('/').map_or(("", rel.as_str()), |(d, n)| (d, n));
+        let new = name.get_untracked().trim().to_string();
+        if let Err(e) = project::check_new_name(old, &new) {
+            return problem.set(e);
+        }
+        let (from, to) = (format!("{root}/{rel}"), if dir.is_empty() { format!("{root}/{new}") } else { format!("{root}/{dir}/{new}") });
+        save();
+        match sys::rename_path(&from, &to) {
+            Ok(()) => {
+                follow(&from, Some(&to));
+                refresh();
+                close();
+            }
+            Err(e) => problem.set(e),
+        }
+    };
+    rsx! {
+        Modal { open: RENAME.get().is_some(), title: rsx! { "Rename" }, onclose: move |_| close(),
+            footer: rsx! {
+                Button { variant: Variant::Ghost, onclick: move |_| close(), "Cancel" }
+                Button { "data-t": "doRename", variant: Variant::Primary, onclick: move |_| rename(), "Rename" }
+            },
+            Field { label: rsx! { "New name" }, error: problem.get(),
+                Input { "data-t": "renameTo", value: name.get(), oninput: move |v: String| name.set(v),
+                    onkeydown: move |e: KeyboardEvent| if e.key().to_string() == "Enter" { e.prevent_default(); rename(); } }
+            }
+        }
+    }
+}
+
+/// Delete: to the trash, once confirmed.
+#[component]
+fn DeleteFile() -> View {
+    let close = || DELETE.set(None);
+    let delete = move || {
+        let Some(rel) = DELETE.get_untracked() else { return };
+        let path = format!("{}/{rel}", PROJ.with_untracked(|p| p.root.clone()));
+        match sys::trash(&path) {
+            Ok(()) => {
+                follow(&path, None);
+                refresh();
+                toast(format!("Moved {rel} to the trash."), Tone::Success);
+            }
+            Err(e) => toast(e, Tone::Error),
+        }
+        close();
+    };
+    rsx! {
+        Modal { open: DELETE.get().is_some(), title: rsx! { "Delete" }, onclose: move |_| close(),
+            footer: rsx! {
+                Button { variant: Variant::Ghost, onclick: move |_| close(), "Cancel" }
+                Button { "data-t": "doDelete", variant: Variant::Danger, onclick: move |_| delete(), "Move to trash" }
+            },
+            p { "Move ", code { {DELETE.get().unwrap_or_default()} }, " to the trash? You can restore it from there." }
         }
     }
 }

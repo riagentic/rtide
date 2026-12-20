@@ -230,6 +230,21 @@ pub fn new_file(path: &str) -> Result<(), String> {
     std::fs::write(p, "").map_err(|e| e.to_string())
 }
 
+/// Renames (moves) `from` to `to`, never over something already there.
+pub fn rename_path(from: &str, to: &str) -> Result<(), String> {
+    if Path::new(to).exists() {
+        return Err("Something with that name is already there.".into());
+    }
+    std::fs::rename(from, to).map_err(|e| e.to_string())
+}
+
+/// Moves `path` to the desktop's trash (`gio trash`), so it can come back.
+/// Never deletes outright: no trash, no delete.
+pub fn trash(path: &str) -> Result<(), String> {
+    let out = Command::new("gio").args(["trash", "--", path]).output().map_err(|e| format!("No trash here (gio: {e}); nothing was deleted."))?;
+    if out.status.success() { Ok(()) } else { Err(format!("Couldn't move it to the trash: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+}
+
 /// A project's BUILD files, as (package, text).
 pub fn build_files(root: &str, entries: &[(String, bool)]) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = entries
