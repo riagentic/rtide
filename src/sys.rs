@@ -1,0 +1,383 @@
+//! Everything that touches the machine: the probe behind the Rattle tab,
+//! files, new projects and the jobs the buttons start. Decisions live in
+//! `doctor` and `project`; this only reads, writes and runs.
+use crate::doctor::{Boot, Facts};
+use crate::project;
+use std::path::Path;
+use std::process::Command;
+
+/// Files the editor opens: larger ones are refused.
+pub const MAX_FILE: u64 = 2 << 20;
+/// Entries the file tree lists at most.
+const MAX_ENTRIES: usize = 5000;
+
+pub fn home() -> String {
+    aio::paths::user_home().to_string_lossy().into_owned()
+}
+
+/// PATH for every program the IDE starts: what rustup and Bazelisk install
+/// is found even before the shell's profile has it.
+pub fn path_env(home: &str) -> String {
+    let rest = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+    format!("{home}/.cargo/bin:{home}/.local/bin:{rest}")
+}
+
+/// Where Rattle's projects go unless the person picks another folder.
+pub fn default_projects_dir(home: &str) -> String {
+    format!("{home}/RattleProjects")
+}
+
+/// The checkout in use: the chosen one, else the first found, else where a download would go.
+pub fn rattle_home(home: &str, chosen: Option<&str>) -> String {
+    if let Some(c) = chosen.filter(|c| !c.is_empty()) {
+        return c.to_string();
+    }
+    let env = std::env::var("RATTLE_HOME").ok();
+    let found = env.into_iter().chain(["opt/rattle", "rattle", "src/rattle", "code/rattle"].map(|p| format!("{home}/{p}"))).find(|c| is_checkout(c));
+    found.unwrap_or_else(|| format!("{home}/rattle"))
+}
+
+pub fn is_checkout(dir: &str) -> bool {
+    Path::new(dir).join("rattle/bazel/rules.bzl").is_file()
+}
+
+fn first_line(program: &str, args: &[&str], cwd: Option<&str>, path: &str) -> Option<String> {
+    let mut c = Command::new(program);
+    c.args(args).env("PATH", path).env("RUSTUP_AUTO_INSTALL", "0");
+    for k in crate::doctor::FOREIGN_ENV {
+        c.env_remove(k);
+    }
+    if let Some(d) = cwd {
+        c.current_dir(d);
+    }
+    let out = c.output().ok().filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Some(text.lines().next().unwrap_or("").trim().to_string())
+}
+
+fn which(program: &str, path: &str) -> Option<String> {
+    path.split(':').map(|d| format!("{d}/{program}")).find(|p| Path::new(p).is_file())
+}
+
+/// "today", "yesterday", "N days ago".
+pub fn age(days: u64) -> String {
+    match days {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        n => format!("{n} days ago"),
+    }
+}
+
+/// The bootstrap running in `rattle/`, if any: a process group whose leader
+/// runs bootstrap.sh there, and where its log has got to.
+fn bootstrap(rattle: &str) -> Option<Boot> {
+    let dir = Path::new(rattle).join("rattle");
+    let group = std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+        let runs = String::from_utf8_lossy(&cmd).contains("bootstrap.sh");
+        let here = std::fs::read_link(e.path().join("cwd")).ok()? == dir;
+        let (_, pgid, _) = ids(pid)?;
+        (runs && here && pgid == pid).then_some(pid)
+    })?;
+    let recorded = std::fs::read_to_string(Path::new(rattle).join("bootstrap.pid")).ok().and_then(|p| p.trim().parse::<u32>().ok());
+    let ours = recorded == Some(group) && ids(group).is_some_and(|(_, _, sid)| sid == group);
+    let log = std::fs::read(Path::new(rattle).join("bootstrap.log")).unwrap_or_default();
+    let tail = String::from_utf8_lossy(&log[log.len().saturating_sub(16 << 10)..]).into_owned();
+    let lines: Vec<&str> = tail.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let full = String::from_utf8_lossy(&log).into_owned();
+    let stage = full.lines().rfind(|l| l.starts_with("Stage ")).map(|s| format!("{s} of 5")).unwrap_or_else(|| "starting".into());
+    let last = lines.last().map(|l| l.chars().take(100).collect()).unwrap_or_default();
+    Some(Boot { group, ours, stage, last })
+}
+
+/// What may change behind the IDE's back (a build started or ended elsewhere):
+/// whether the compiler is there, and the running bootstrap's group. Cheap.
+pub fn stamp(rattle: &str) -> (bool, Option<u32>) {
+    (Path::new(rattle).join("rattle/build/rattle").is_file(), bootstrap(rattle).map(|b| b.group))
+}
+
+/// Everything the Rattle tab shows. Blocking: run it off the UI thread.
+pub fn probe(home: &str, chosen: Option<&str>) -> Facts {
+    let path = path_env(home);
+    let rattle = rattle_home(home, chosen);
+    let checkout = is_checkout(&rattle);
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mem_kib: u64 = mem.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse().ok()).unwrap_or(0);
+    let compiler_file = Path::new(&rattle).join("rattle/build/rattle");
+    let compiler = std::fs::metadata(&compiler_file).ok().filter(|m| m.is_file()).map(|m| {
+        let days = m.modified().ok().and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs() / 86_400);
+        format!("{} · built {}", compiler_file.display(), age(days))
+    });
+    let antt = Path::new(&rattle).join("antt");
+    let antt = antt.is_dir().then(|| antt.to_string_lossy().into_owned());
+    let musl = first_line("sh", &["-c", "rustup target list --installed | grep -x x86_64-unknown-linux-musl"], antt.as_deref(), &path).is_some();
+    Facts {
+        home: home.to_string(),
+        linux_x86_64: cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        avx2: cpu.split_whitespace().any(|w| w == "avx2"),
+        mem_gib: (mem_kib + (1 << 19)) >> 20,
+        gcc: first_line("gcc", &["-dumpfullversion"], None, &path).map(|v| format!("gcc {v}")),
+        git: first_line("git", &["--version"], None, &path),
+        curl: first_line("curl", &["--version"], None, &path).map(|v| v.split(" (").next().unwrap_or(&v).to_string()),
+        rustup: first_line("rustc", &["--version"], None, &path).filter(|_| which("rustup", &path).is_some()),
+        bazel: which("bazel", &path),
+        gdb: first_line("gdb", &["--version"], None, &path),
+        apt: which("apt-get", &path).is_some() && which("pkexec", &path).is_some(),
+        version: checkout.then(|| first_line("git", &["-C", &rattle, "log", "-1", "--format=%h · %cs"], None, &path)).flatten(),
+        boot: if checkout { bootstrap(&rattle) } else { None },
+        failed: (checkout && compiler.is_none())
+            .then(|| std::fs::read_to_string(Path::new(&rattle).join("bootstrap.log")).ok())
+            .flatten()
+            .and_then(|l| crate::doctor::first_error(&l)),
+        rattle,
+        checkout,
+        musl,
+        compiler,
+    }
+}
+
+/// A process's (parent, process group, session), from /proc.
+fn ids(pid: u32) -> Option<(u32, u32, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = stat.rsplit(')').next()?.split_whitespace().skip(1).map(|n| n.parse().ok());
+    Some((f.next()??, f.next()??, f.next()??))
+}
+
+/// Stops the bootstrap this IDE started, and nothing else: checks again that
+/// it is ours (pid file, own session), then signals by pid only the processes
+/// of that session (`doctor::stop_targets`). Never a process group, never a
+/// build started elsewhere, never the desktop.
+pub fn stop_build(rattle: &str) -> Result<(), String> {
+    let b = bootstrap(rattle).ok_or("No build is running.")?;
+    if !b.ours {
+        return Err("This build was started outside the IDE: stop it where it was started.".into());
+    }
+    let me = std::process::id();
+    let my_sid = ids(me).map_or(0, |(_, _, sid)| sid);
+    let procs: Vec<(u32, u32)> = std::fs::read_dir("/proc")
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            Some((pid, ids(pid)?.2))
+        })
+        .collect();
+    let pids = crate::doctor::stop_targets(b.group, &procs, (me, my_sid));
+    if pids.is_empty() {
+        return Err("Nothing safe to stop.".into());
+    }
+    let args: Vec<String> = std::iter::once("-TERM".to_string()).chain(pids.iter().map(u32::to_string)).collect();
+    Command::new("kill").args(&args).status().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// A project's files, relative to it, in tree order: folders first, then
+/// by name. Leaves out hidden folders and Bazel's output links.
+pub fn list_tree(root: &str) -> Vec<(String, bool)> {
+    fn walk(base: &Path, rel: &str, out: &mut Vec<(String, bool)>) {
+        let Ok(rd) = std::fs::read_dir(base.join(rel)) else { return };
+        let mut items: Vec<(String, bool)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let dir = e.file_type().ok()?.is_dir();
+                let skip = name.starts_with("bazel-") || (dir && (name.starts_with('.') || name == "target" || name == "node_modules"));
+                (!skip).then_some((name, dir))
+            })
+            .collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        for (name, dir) in items {
+            if out.len() >= MAX_ENTRIES {
+                return;
+            }
+            let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            out.push((path.clone(), dir));
+            if dir {
+                walk(base, &path, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(Path::new(root), "", &mut out);
+    out
+}
+
+pub fn read_text(path: &str) -> Result<String, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_FILE {
+        return Err(format!("This file is {} KB; the editor opens files up to {} KB.", size >> 10, MAX_FILE >> 10));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| "This file isn't text.".into())
+}
+
+pub fn write_text(path: &str, text: &str) -> Result<(), String> {
+    aio::paths::write_atomic(Path::new(path), text.as_bytes(), false).map_err(|e| e.to_string())
+}
+
+/// A new empty file (and its folders) in a project.
+pub fn new_file(path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    if p.exists() {
+        return Err("A file with that name is already there.".into());
+    }
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(p, "").map_err(|e| e.to_string())
+}
+
+/// A project's BUILD files, as (package, text).
+pub fn build_files(root: &str, entries: &[(String, bool)]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = entries
+        .iter()
+        .filter(|(p, dir)| !dir && matches!(p.rsplit('/').next(), Some("BUILD.bazel" | "BUILD")))
+        .filter_map(|(p, _)| {
+            let pkg = p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+            Some((pkg, std::fs::read_to_string(Path::new(root).join(p)).ok()?))
+        })
+        .collect();
+    if found.is_empty() {
+        // Before the tree is listed: the root's alone.
+        if let Ok(t) = std::fs::read_to_string(Path::new(root).join("BUILD.bazel")) {
+            found.push((String::new(), t));
+        }
+    }
+    found
+}
+
+pub fn read_opt(path: &str) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+/// `parent/name`, laid out as a new Rattle project, with git when there is git.
+pub fn create_project(parent: &str, name: &str, rattle: &str) -> Result<String, String> {
+    project::check_name(name)?;
+    let dir = Path::new(parent).join(name);
+    if dir.exists() && std::fs::read_dir(&dir).map_err(|e| e.to_string())?.next().is_some() {
+        return Err(format!("{} already exists and isn't empty.", dir.display()));
+    }
+    let bazel = read_opt(&format!("{}/.bazelversion", project::module_root(rattle))).map(|v| v.trim().to_string());
+    for (rel, text) in project::template(name, rattle, bazel.as_deref().unwrap_or("9.3.1"), read_opt(&format!("{}/MODULE.bazel", project::module_root(rattle))).as_deref()) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap_or(&dir)).map_err(|e| e.to_string())?;
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    _ = Command::new("git").args(["init", "-q"]).current_dir(&dir).status();
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// What a running job says.
+#[derive(Debug)]
+pub enum Msg {
+    Line(String, bool),
+    Done(String, bool),
+}
+
+/// Starts `program` in `cwd`, its output as messages; the handle aborts it
+/// (the program's whole tree dies with it).
+pub fn spawn_job(program: String, args: Vec<String>, cwd: String, path: String) -> (tokio::sync::mpsc::UnboundedReceiver<Msg>, tokio::task::AbortHandle) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = aio::rt().spawn(async move {
+        let lines = tx.clone();
+        let ran = aio::process::Command::new(&program)
+            .args(&args)
+            .cwd(&cwd)
+            .env("PATH", &path)
+            .on_line(move |l, s| _ = lines.send(Msg::Line(l.to_string(), matches!(s, aio::process::Stream::Stderr))))
+            .run(None)
+            .await;
+        let done = match ran {
+            Ok(o) if o.status.success() => ("Finished".to_string(), true),
+            Ok(o) => (o.status.code().map_or_else(|| "Stopped".to_string(), |c| format!("Failed (exit code {c})")), false),
+            Err(e) => (format!("Couldn't start {program}: {e}"), false),
+        };
+        _ = tx.send(Msg::Done(done.0, done.1));
+    });
+    (rx, task.abort_handle())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_ends_only_the_build_the_ide_started() {
+        let d = scratch("stop");
+        let r = d.to_str().unwrap().to_string();
+        std::fs::create_dir_all(d.join("rattle")).unwrap();
+        std::fs::write(d.join("rattle/bootstrap.sh"), "sleep 60 & sleep 60\n").unwrap();
+        let start = |pidfile: &str| {
+            let sh = format!("cd '{r}/rattle' && setsid -f sh -c '{pidfile}exec sh ./bootstrap.sh' < /dev/null > /dev/null 2>&1");
+            assert!(Command::new("sh").args(["-c", &sh]).status().unwrap().success());
+            let found = (0..50).find_map(|_| bootstrap(&r).or_else(|| { std::thread::sleep(std::time::Duration::from_millis(100)); None }));
+            found.expect("the fake build runs")
+        };
+        let gone = |pid: u32| (0..50).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); ids(pid).is_none() });
+
+        // Started elsewhere (no pid file): shown, never stopped.
+        let other = start("");
+        assert!(!other.ours);
+        assert!(stop_build(&r).is_err());
+        assert!(ids(other.group).is_some(), "still running");
+        Command::new("kill").args(["-TERM", &other.group.to_string()]).status().unwrap();
+        assert!(gone(other.group));
+        _ = Command::new("pkill").args(["-TERM", "-s", &other.group.to_string()]).status();
+
+        // Started by the IDE: Stop ends it and its children, and the IDE lives on.
+        let ours = start("echo $$ > ../bootstrap.pid; ");
+        assert!(ours.ours);
+        stop_build(&r).unwrap();
+        assert!(gone(ours.group));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rt-aio-test-{tag}-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_new_project_on_disk() {
+        let d = scratch("new");
+        let parent = d.to_string_lossy().into_owned();
+        let dir = create_project(&parent, "demo", "/opt/rattle").unwrap();
+        let tree = list_tree(&dir);
+        let paths: Vec<&str> = tree.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["proofs", "proofs/Lib.antt", "src", "src/main.rt", ".bazelrc", ".bazelversion", ".gitignore", "BUILD.bazel", "MODULE.bazel", "README.md", "user.bazelrc"]);
+        let targets = project::targets(&build_files(&dir, &tree));
+        assert_eq!(targets[0].label, "//:demo");
+        assert!(create_project(&parent, "demo", "/opt/rattle").unwrap_err().contains("isn't empty"));
+        assert!(create_project(&parent, "Bad", "/opt/rattle").is_err());
+        write_text(&format!("{dir}/src/main.rt"), "fn main() {}\n").unwrap();
+        assert_eq!(read_text(&format!("{dir}/src/main.rt")).unwrap(), "fn main() {}\n");
+        assert!(new_file(&format!("{dir}/src/a/b.rt")).is_ok());
+        assert!(new_file(&format!("{dir}/src/a/b.rt")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn text_only_and_not_too_big() {
+        let d = scratch("read");
+        let bin = d.join("x.bin");
+        std::fs::write(&bin, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(read_text(&bin.to_string_lossy()).unwrap_err(), "This file isn't text.");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ages_read_as_words() {
+        assert_eq!((age(0), age(1), age(5)), ("today".into(), "yesterday".into(), "5 days ago".into()));
+    }
+
+    #[test]
+    fn the_probe_sees_this_machine() {
+        let f = probe(&home(), None);
+        assert!(f.mem_gib > 0);
+        assert!(f.git.is_some(), "the tests run in a git checkout");
+    }
+}

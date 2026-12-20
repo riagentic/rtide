@@ -1,5 +1,161 @@
-/* The app's styles: while ax dev runs, a saved edit shows at once, no compile.
-   With `[ui] theme = "auto"` (aio.toml) aio styles plain elements (buttons,
-   inputs, tables, type) while this file holds no rule. Your first rule here
-   takes the stage: that look steps aside, and the --aio-* tokens and the
-   kit's controls stay. `theme = "full"` keeps the look under your rules. */
+/* rt-aio: a calm, macOS-like IDE. Light and dark follow the system. */
+:root {
+  --bg: #ffffff; --side: #f5f5f7; --bar: #ececee; --ink: #1d1d1f; --soft: #5c5c61; --line: rgba(0,0,0,.1);
+  --hover: rgba(0,0,0,.05); --sel: rgba(0,122,255,.14); --accent: #0058b8; --ok: #1e7e34; --warn: #9a5800; --bad: #c4001a;
+  /* Fills under white text: dark enough in both schemes. */
+  --fill-ok: #1e7e34; --fill-warn: #9a5800; --fill-bad: #c4001a; --fill-accent: #0064d2;
+  --mono: "SF Mono", ui-monospace, Menlo, "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  --kw: #ad3da4; --str: #c41a16; --num: #1c00cf; --com: #5f6d79; --ty: #3900a0; --fn: #326d74; --mac: #643820; --lt: #5d6c79;
+  --aio-ui-bg: var(--bg); --aio-ui-ink: var(--ink); --aio-ui-ink-soft: var(--soft); --aio-ui-line: var(--line);
+  --aio-ui-accent: var(--fill-accent); --aio-ui-on-accent: #fff; --aio-ui-radius: 6px; --aio-mono: var(--mono);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e; --side: #262628; --bar: #2c2c2e; --ink: #f5f5f7; --soft: #aeaeb2; --line: rgba(255,255,255,.09);
+    --hover: rgba(255,255,255,.06); --sel: rgba(10,132,255,.28); --accent: #409cff; --ok: #32d74b; --warn: #ffd60a; --bad: #ff453a;
+    --kw: #fc5fa3; --str: #fc6a5d; --num: #d0bf69; --com: #929eaa; --ty: #5dd8ff; --fn: #67b7a4; --mac: #fd8f3f; --lt: #a3b1bf;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", Cantarell, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; user-select: none; }
+button { font: inherit; color: inherit; }
+code { font-family: var(--mono); font-size: 12px; }
+.grow { flex: 1; min-width: 0; }
+.muted { color: var(--soft); }
+.small { font-size: 11.5px; }
+.row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+
+/* Three columns over a status bar. */
+.ide { display: grid; grid-template: "left center right" 1fr "status status status" 24px / 250px minmax(0, 1fr) 300px; height: 100vh; }
+.side { background: var(--side); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.side.left { grid-area: left; border-right: 1px solid var(--line); }
+.side.right { grid-area: right; border-left: 1px solid var(--line); }
+.center { grid-area: center; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+
+/* Segmented tabs atop each sidebar. */
+.seg { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.seg > .aio-tablist { display: flex; gap: 2px; margin: 10px 10px 6px; padding: 2px; border-radius: 7px; background: var(--hover); border: 0; }
+.seg .aio-tab { flex: 1; padding: 3px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--soft); font-weight: 500; cursor: default; }
+.seg .aio-tab--active { background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+.seg .aio-tab[disabled], .seg .aio-tab[aria-disabled="true"] { opacity: .45; }
+.seg .aio-tabpanel { flex: 1; min-height: 0; overflow: auto; padding: 0; }
+.panel { display: flex; flex-direction: column; min-height: 100%; }
+.panel.pad { padding: 4px 14px 14px; gap: 10px; }
+.bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px 8px; }
+.panel.pad .bar { padding: 0; }
+.bar .title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon-btn { border: 0; background: transparent; width: 24px; height: 22px; border-radius: 5px; color: var(--soft); font-size: 14px; line-height: 1; }
+.icon-btn:hover { background: var(--hover); color: var(--ink); }
+
+/* The project list. */
+.list { list-style: none; margin: 0; padding: 0 8px; }
+.item { display: flex; align-items: center; gap: 4px; padding-right: 6px; border-radius: 6px; }
+.item .main, .node { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 6px; }
+.item:hover { background: var(--hover); }
+.item.active { background: var(--sel); }
+.item .icon { color: var(--accent); font-size: 14px; }
+.item .name { display: block; font-weight: 500; }
+.item .path { display: block; font-size: 11px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .x { visibility: hidden; border: 0; background: transparent; color: var(--soft); font-size: 15px; border-radius: 4px; width: 20px; }
+.item:hover .x { visibility: visible; }
+.item .x:hover { background: var(--hover); color: var(--ink); }
+
+/* The file tree. */
+.tree { list-style: none; margin: 0; padding: 0 8px 12px; }
+.node { width: 100%; gap: 4px; height: 24px; padding-block: 0; padding-right: 8px; border-radius: 5px; white-space: nowrap; }
+.node:hover { background: var(--hover); }
+.node.active { background: var(--sel); }
+.node .chev { width: 14px; flex: none; text-align: center; color: var(--soft); font-size: 10px; }
+.node .chev.dir { color: var(--accent); font-size: 11px; }
+.node .name { overflow: hidden; text-overflow: ellipsis; }
+
+/* The editor. */
+.editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tabbar { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 10px; background: var(--bar); border-bottom: 1px solid var(--line); }
+.tabbar .file { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tabbar .dirty { color: var(--soft); font-size: 10px; }
+.tabbar .lang { color: var(--soft); font-size: 11px; }
+.editor .code { flex: 1; min-height: 0; border: 0; border-radius: 0; font-size: 12.5px; line-height: 1.55; user-select: text; }
+.editor .code:focus-within { outline: 0; }
+.editor .aio-code__line::before { color: color-mix(in srgb, var(--soft) 70%, transparent); }
+.editor > .aio-alert { margin: 16px; }
+.aio-empty { margin: auto; text-align: center; padding: 24px; color: var(--soft); max-width: 340px; }
+.center-msg { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 0; color: var(--soft); }
+
+/* Syntax colors (Xcode-like). */
+.kw { color: var(--kw); font-weight: 600; }
+.str { color: var(--str); }
+.num { color: var(--num); }
+.com { color: var(--com); font-style: italic; }
+.ty { color: var(--ty); }
+.fn { color: var(--fn); }
+.mac, .attr { color: var(--mac); }
+.op { color: var(--kw); }
+.lt { color: var(--lt); }
+
+/* The output panel. */
+.output { height: 230px; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.output.collapsed { height: 34px; }
+.output .tabbar { border-bottom: 1px solid var(--line); }
+.output .state { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+.output .state.run { background: var(--accent); animation: pulse 1s infinite alternate; }
+.output .state.ok { background: var(--ok); }
+.output .state.bad { background: var(--bad); }
+@keyframes pulse { to { opacity: .3; } }
+.log { flex: 1; overflow: auto; padding: 6px 12px; font: 12px/1.5 var(--mono); user-select: text; }
+.line { white-space: pre-wrap; word-break: break-word; }
+.line.cmd { color: var(--accent); }
+.line.err { color: var(--bad); }
+.line.warn { color: var(--warn); }
+.line.dim { color: var(--soft); }
+
+/* The right panel. */
+.head h2 { margin: 6px 0 2px; font-size: 17px; font-weight: 600; }
+.path.link { border: 0; background: none; padding: 0; color: var(--soft); font-size: 11px; text-align: left; word-break: break-all; }
+.path.link:hover { color: var(--accent); }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.actions .wide { grid-column: 1 / -1; }
+.actions .aio-btn { justify-content: center; }
+.props { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; margin: 0; font-size: 12px; }
+.props dt { color: var(--soft); }
+.props dd { margin: 0; min-width: 0; word-break: break-all; }
+.props select { width: 100%; font: inherit; }
+.summary { display: flex; gap: 12px; align-items: center; padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.summary .big { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 17px; flex: none; }
+.summary.ok .big { background: var(--fill-ok); }
+.summary.warn .big { background: var(--fill-warn); }
+.summary.busy .big { background: var(--fill-accent); animation: pulse 1s infinite alternate; }
+.summary p { margin: 2px 0 0; }
+.checks { list-style: none; margin: 0; padding: 0; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.check { display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-top: 1px solid var(--line); }
+.check:first-child { border-top: 0; }
+.check .mark { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; color: #fff; flex: none; margin-top: 1px; }
+.check.ok .mark { background: var(--fill-ok); }
+.check.bad .mark { background: var(--fill-bad); }
+.check.warn .mark { background: var(--fill-warn); }
+.check.busy .mark { background: var(--fill-accent); animation: pulse 1s infinite alternate; }
+.check .title { font-weight: 500; }
+.check .opt { color: var(--soft); font-weight: 400; font-size: 11px; }
+.check .detail { color: var(--soft); font-size: 11.5px; word-break: break-word; }
+.check .hint { color: var(--warn); }
+
+/* New project. */
+.new-project .location { display: flex; align-items: center; gap: 8px; }
+.new-project .location code { flex: 1; word-break: break-all; }
+
+/* Status bar. */
+.status { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 0 10px; background: var(--bar); border-top: 1px solid var(--line); font-size: 11.5px; color: var(--soft); }
+.status .job { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--soft); font-size: 11.5px; }
+.pill:hover { color: var(--ink); }
+.pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--soft); }
+.pill.ok .dot { background: var(--ok); }
+.pill.warn .dot { background: var(--warn); }
+.pill.busy .dot { background: var(--accent); animation: pulse 1s infinite alternate; }
+
+/* Quiet buttons, as macOS draws secondary ones. */
+.aio-btn--ghost { border: 1px solid var(--line); background: var(--bg); font-weight: 500; }
+.aio-btn--ghost:hover:not(:disabled) { background: var(--hover); }

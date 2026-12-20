@@ -1023,6 +1023,7 @@ name = "rt-aio"
 version = "0.1.0"
 dependencies = [
  "aio-rs",
+ "tokio",
  "wasm-bindgen",
 ]
 

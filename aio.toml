@@ -16,4 +16,4 @@ keep = "90d"            # how long the event log keeps every step
 network = []            # hosts aio may reach besides this machine: "api.example.org", "*.example.org", "lan", "*"
 
 [ui]
-theme = "auto"          # aio's look for plain elements until assets/style.css holds a rule; "full": always; "tokens": never
+theme = "tokens"         # the kit styled by aio, the rest by assets/style.css

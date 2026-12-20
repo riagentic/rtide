@@ -1,0 +1,431 @@
+//! The window: three columns and a status bar, and the session's globals
+//! with the few actions every part shares (save, run a job, scan).
+use crate::doctor::{self, Facts};
+use crate::prelude::*;
+use crate::project::{self, Action, Kind, Target};
+use crate::{Right, sys};
+use aio::kit::{Button, Field, GlobalKeys, Input, Modal, ToastHost, Tone, Variant, toast, use_interval, use_key_claim};
+use std::time::{Duration, Instant};
+
+mod center;
+mod left;
+mod right;
+
+/// The file in the editor: its text, and what is on disk.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Buffer {
+    pub path: String,
+    pub text: String,
+    pub saved: String,
+    pub error: Option<String>,
+}
+
+impl Buffer {
+    pub fn dirty(&self) -> bool {
+        !self.path.is_empty() && self.error.is_none() && self.text != self.saved
+    }
+}
+
+/// The job the buttons started: one at a time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Job {
+    pub label: String,
+    pub running: bool,
+    /// Its lines, with whether each came on stderr.
+    pub lines: Vec<(String, bool)>,
+    /// How it ended, and whether well.
+    pub outcome: Option<(String, bool)>,
+    pub secs: f64,
+}
+
+/// The open project as read from disk.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Proj {
+    pub root: String,
+    pub entries: Vec<(String, bool)>,
+    pub targets: Vec<Target>,
+    pub user_bazelrc: Option<String>,
+    pub module: String,
+}
+
+/// Output lines kept: older ones go.
+const MAX_LINES: usize = 5000;
+
+pub static BUF: Global<Buffer> = Global::new(Buffer::default);
+pub static JOB: Global<Job> = Global::new(Job::default);
+static STOP: Global<Option<tokio::task::AbortHandle>> = Global::new(|| None);
+pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
+pub static SCANNING: Global<bool> = Global::new(|| false);
+pub static PROJ: Global<Proj> = Global::new(Proj::default);
+pub static NEW_PROJECT: Global<bool> = Global::new(|| false);
+
+/// The checkout in use: as probed, else as configured.
+pub fn rattle_home() -> String {
+    FACTS.with_untracked(|f| f.as_ref().map(|f| f.rattle.clone())).unwrap_or_else(|| sys::rattle_home(&sys::home(), untrack(ide).rattle_home.as_deref()))
+}
+
+/// Probes the machine again, off the UI thread.
+pub fn scan() {
+    if SCANNING.get_untracked() {
+        return;
+    }
+    SCANNING.set(true);
+    let chosen = untrack(ide).rattle_home.clone();
+    spawn_forever(async move {
+        let probed = aio::rt().spawn_blocking(move || sys::probe(&sys::home(), chosen.as_deref())).await;
+        if let Ok(f) = probed {
+            FACTS.set(Some(f));
+        }
+        SCANNING.set(false);
+    });
+}
+
+/// Reads the open project again: its files, targets and Rattle link.
+pub fn refresh() {
+    let Some(root) = untrack(ide).current.clone() else {
+        PROJ.set(Proj::default());
+        return;
+    };
+    let entries = sys::list_tree(&root);
+    let targets = project::targets(&sys::build_files(&root, &entries));
+    let user_bazelrc = sys::read_opt(&format!("{root}/user.bazelrc"));
+    let module = sys::read_opt(&format!("{root}/MODULE.bazel")).unwrap_or_default();
+    PROJ.set(Proj { root, entries, targets, user_bazelrc, module });
+}
+
+/// Writes the editor's text if it changed. `false`: it couldn't.
+pub fn save() -> bool {
+    let b = BUF.get_untracked();
+    if !b.dirty() {
+        return true;
+    }
+    match sys::write_text(&b.path, &b.text) {
+        Ok(()) => {
+            BUF.update(|n| n.saved = b.text);
+            true
+        }
+        Err(e) => {
+            toast(format!("Couldn't save: {e}"), Tone::Error);
+            false
+        }
+    }
+}
+
+/// Puts `path` in the editor (saving what was there).
+pub fn load(path: &str) {
+    if BUF.with_untracked(|b| b.path == path) {
+        return;
+    }
+    save();
+    BUF.set(match sys::read_text(path) {
+        Ok(t) => Buffer { path: path.into(), text: t.clone(), saved: t, error: None },
+        Err(e) => Buffer { path: path.into(), error: Some(e), ..Buffer::default() },
+    });
+}
+
+/// Starts a job, its output in the panel. `then` runs once it ends.
+pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, then: fn()) {
+    if JOB.with_untracked(|j| j.running) {
+        toast("Something is running: stop it first.", Tone::Warn);
+        return;
+    }
+    save();
+    let start = Instant::now();
+    let shown = format!("$ {program} {}", args.iter().map(|a| if a.contains(' ') || a.contains('\n') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" "));
+    JOB.set(Job { label, running: true, lines: vec![(shown, false)], outcome: None, secs: 0.0 });
+    let (mut rx, abort) = sys::spawn_job(program.into(), args, cwd, sys::path_env(&sys::home()));
+    STOP.update(|s| *s = Some(abort));
+    spawn_forever(async move {
+        let mut ended = None;
+        while let Some(first) = rx.recv().await {
+            // What came meanwhile, in one redraw.
+            let mut batch = vec![first];
+            while let Ok(m) = rx.try_recv() {
+                batch.push(m);
+            }
+            JOB.update(|j| {
+                for m in batch {
+                    match m {
+                        sys::Msg::Line(l, err) => j.lines.push((l, err)),
+                        sys::Msg::Done(s, ok) => ended = Some((s, ok)),
+                    }
+                }
+                let over = j.lines.len().saturating_sub(MAX_LINES);
+                j.lines.drain(..over);
+                j.secs = start.elapsed().as_secs_f64();
+            });
+        }
+        STOP.update(|s| *s = None);
+        JOB.update(|j| {
+            j.running = false;
+            j.secs = start.elapsed().as_secs_f64();
+            j.outcome = Some(ended.unwrap_or_else(|| ("Stopped".into(), false)));
+        });
+        then();
+    });
+}
+
+pub fn stop_job() {
+    if let Some(a) = STOP.write().take() {
+        a.abort();
+    }
+}
+
+/// The binary Run aims at: the chosen one, else the first.
+pub fn aim() -> Option<String> {
+    let chosen = untrack(ide).target.clone();
+    PROJ.with_untracked(|p| {
+        let bins = || p.targets.iter().filter(|t| t.kind == Kind::Binary);
+        chosen.filter(|c| bins().any(|t| t.label == *c)).or_else(|| bins().next().map(|t| t.label.clone()))
+    })
+}
+
+/// A right-panel button.
+pub fn act_on(action: Action) {
+    let Some(root) = untrack(ide).current.clone() else { return };
+    let target = aim();
+    if action == Action::Debug && FACTS.with_untracked(|f| f.as_ref().is_some_and(|f| f.gdb.is_none())) {
+        toast("Debug needs gdb: install it from the Rattle tab.", Tone::Warn);
+        return;
+    }
+    match project::bazel_args(action, target.as_deref()) {
+        Ok(args) => {
+            let what = target.filter(|_| matches!(action, Action::Run | Action::Debug | Action::Check)).map(|t| format!(" {t}")).unwrap_or_default();
+            run_job(format!("{}{what}", action.label()), "bazel", args, root, refresh);
+        }
+        Err(e) => toast(e, Tone::Warn),
+    }
+}
+
+/// Runs a Rattle fix (a `sh` script), then probes again.
+pub fn run_fix(label: String, script: String) {
+    run_job(label, "sh", vec!["-c".into(), crate::doctor::shell(&script)], sys::home(), scan);
+}
+
+/// Rescans when a build runs or the compiler or build changed since the last scan.
+fn watch() {
+    let Some(f) = FACTS.get_untracked() else { return };
+    let rattle = f.rattle.clone();
+    spawn(async move {
+        if let Ok(now) = aio::rt().spawn_blocking(move || sys::stamp(&rattle)).await
+            && (f.boot.is_some() || now != (f.compiler.is_some(), f.boot.as_ref().map(|b| b.group)))
+        {
+            scan();
+        }
+    });
+}
+
+/// Opens a folder dialog; `then` gets the folder.
+pub fn pick_folder(title: &str, start: Option<String>, then: impl FnOnce(String) + 'static) {
+    let ask = aio::ui::window::Pick { title: title.into(), folder: true, start_in: start, filters: vec![] };
+    spawn(async move {
+        match aio::ui::window::pick(&ask).await {
+            Ok(Some(p)) => then(p),
+            Ok(None) => {}
+            Err(e) => toast(format!("No folder dialog: {e}"), Tone::Error),
+        }
+    });
+}
+
+pub fn reveal(path: String) {
+    spawn(async move {
+        if let Err(e) = aio::ui::window::reveal_path(&path).await {
+            toast(format!("Couldn't show it: {e}"), Tone::Error);
+        }
+    });
+}
+
+/// Adds an existing project folder (one with a MODULE.bazel).
+pub fn open_project() {
+    pick_folder("Open a Rattle project", untrack(ide).projects_dir.clone(), |p| {
+        if std::path::Path::new(&p).join("MODULE.bazel").is_file() {
+            act!(add_project(p));
+        } else {
+            toast("That folder has no MODULE.bazel: it isn't a Rattle (Bazel) project.", Tone::Warn);
+        }
+    });
+}
+
+#[component]
+pub fn App() -> View {
+    use_live();
+    let current = part(|c| &c.current);
+    let open = part(|c| &c.open);
+    let first_scan = signal(|| true);
+    once(scan);
+    // A build's progress every few seconds, and one started or ended elsewhere.
+    use_interval(Duration::from_secs(5), true, watch);
+    effect(move || {
+        current.with(|_| ());
+        refresh();
+    });
+    effect(move || match open.get() {
+        Some(p) => load(&p),
+        None => {
+            save();
+            BUF.set(Buffer::default());
+        }
+    });
+    // First start on a machine that isn't ready: show what's missing.
+    effect(move || {
+        let ready = FACTS.with(|f| f.as_ref().map(|f| doctor::ready(&doctor::checks(f))));
+        if let Some(ready) = ready
+            && first_scan.get_untracked()
+        {
+            first_scan.set(false);
+            if !ready {
+                act!(show_right(Right::Rattle));
+            }
+        }
+    });
+    rsx! {
+        style { {aio::use_css!("assets/style.css")} }
+        GlobalKeys { Shell {} }
+    }
+}
+
+/// The window's parts, under the keys that work everywhere, in the editor too.
+#[component]
+fn Shell() -> View {
+    use_key_claim("mod+s", |_| _ = save());
+    use_key_claim("F5", |_| act_on(Action::Run));
+    use_key_claim("mod+n", |_| NEW_PROJECT.set(true));
+    rsx! {
+        ToastHost {}
+        div { class: "ide",
+            left::Sidebar {}
+            center::Center {}
+            right::Inspector {}
+            StatusBar {}
+        }
+        NewProject {}
+    }
+}
+
+#[component]
+fn StatusBar() -> View {
+    let state = memo(|| {
+        FACTS.with(|f| match f {
+            None => ("checking", "Checking Rattle…".to_string()),
+            Some(f) => {
+                let c = doctor::checks(f);
+                let n = c.iter().filter(|c| c.required && c.state != doctor::State::Ok).count();
+                match () {
+                    _ if f.boot.is_some() => ("busy", "Rattle: building the compiler…".into()),
+                    _ if n == 0 => ("ok", "Rattle: ready".into()),
+                    _ => ("warn", format!("Rattle: {n} to fix")),
+                }
+            }
+        })
+    });
+    let job = memo(|| {
+        JOB.with(|j| match (&j.outcome, j.running) {
+            (_, true) => format!("{}…", j.label),
+            (Some((s, _)), false) => format!("{}: {s} in {:.1}s", j.label, j.secs),
+            _ => String::new(),
+        })
+    });
+    rsx! {
+        footer { class: "status",
+            button { "data-t": "rattlePill", class: "pill {state.get().0}", onclick: |_| _ = act!(show_right(Right::Rattle)),
+                span { class: "dot" } "{state.get().1}"
+            }
+            span { "data-t": "jobStatus", class: "job", "{job}" }
+            span { class: "keys", "⌘S save · F5 run · ⌘N new project" }
+        }
+    }
+}
+
+/// "New Rattle project": a name and a folder, like `cargo new`.
+#[component]
+fn NewProject() -> View {
+    let name = signal(String::new);
+    let problem = signal(|| None::<String>);
+    let dir = memo(|| part(|c| &c.projects_dir).get().unwrap_or_else(|| sys::default_projects_dir(&sys::home())));
+    let close = move || {
+        NEW_PROJECT.set(false);
+        name.set(String::new());
+        problem.set(None);
+    };
+    let create = move || {
+        let n = name.get_untracked().trim().to_string();
+        if let Err(e) = project::check_name(&n) {
+            problem.set(Some(e));
+            return;
+        }
+        match sys::create_project(&dir.get_untracked(), &n, &rattle_home()) {
+            Ok(path) => {
+                act!(add_project(path.clone()));
+                act!(open_file(Some(format!("{path}/src/main.rt"))));
+                close();
+                let ready = FACTS.with_untracked(|f| f.as_ref().is_some_and(|f| doctor::ready(&doctor::checks(f))));
+                toast(format!("Created {n}. {}", if ready { "Press F5 to run it." } else { "Run works once the Rattle tab is all green." }), Tone::Success);
+            }
+            Err(e) => problem.set(Some(e)),
+        }
+    };
+    rsx! {
+        Modal { open: NEW_PROJECT.get(), title: rsx! { "New Rattle Project" }, onclose: move |_| close(),
+            footer: rsx! {
+                Button { "data-t": "cancelNew", variant: Variant::Ghost, onclick: move |_| close(), "Cancel" }
+                Button { "data-t": "create", variant: Variant::Primary, disabled: name.get().trim().is_empty(), onclick: move |_| create(), "Create" }
+            },
+            form { class: "new-project", onsubmit: move |_| create(),
+                Field { label: "Name", error: problem.get().unwrap_or_default(),
+                    Input { "data-t": "projectName", value: name.get(), placeholder: "hello_world",
+                        oninput: move |v: String| { name.set(v); problem.set(None); } }
+                }
+                Field { label: "Location",
+                    div { class: "location",
+                        code { "data-t": "projectDir", "{dir}/{name}" }
+                        Button { "data-t": "changeDir", variant: Variant::Ghost, onclick: move |_| pick_folder("Where new projects go", Some(dir.get_untracked()), |p| _ = act!(set_projects_dir(Some(p)))), "Change…" }
+                    }
+                }
+                p { class: "muted", "A binary that prints a greeting, one test, and the Bazel files that link it to Rattle." }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aio::testing::TestUi;
+
+    #[test]
+    fn a_first_start_offers_a_new_project_and_checks_the_name() {
+        let mut ui = TestUi::new(App);
+        assert!(ui.text("noProjects").contains("No projects yet"));
+        ui.click("newProject");
+        ui.type_text("projectName", "Bad Name");
+        ui.click("create");
+        assert!(ui.text("css=.new-project").contains("lowercase"), "the reason shows");
+        assert!(ui.read(&NEW_PROJECT), "still open");
+        ui.click("cancelNew");
+        assert!(!ui.read(&NEW_PROJECT));
+    }
+
+    #[test]
+    fn a_job_streams_its_output_and_ends() {
+        let mut ui = TestUi::new(App);
+        ui.run(|| run_job("Echo".into(), "sh", vec!["-c".into(), "echo one; echo two >&2; exit 3".into()], "/".into(), || {}));
+        ui.until("the job to end", || !JOB.get_untracked().running);
+        let j = ui.read(&JOB);
+        // stdout and stderr are two pipes: their lines keep no order between them.
+        let mut got = j.lines[1..].to_vec();
+        got.sort();
+        assert_eq!(got, [("one".to_string(), false), ("two".to_string(), true)]);
+        assert_eq!(j.outcome, Some(("Failed (exit code 3)".into(), false)));
+        assert!(ui.text("jobStatus").starts_with("Echo: Failed (exit code 3)"));
+    }
+
+    #[test]
+    fn a_stopped_job_says_so() {
+        let mut ui = TestUi::new(App);
+        ui.run(|| run_job("Sleep".into(), "sleep", vec!["30".into()], "/".into(), || {}));
+        assert!(ui.read(&JOB).running);
+        ui.run(stop_job);
+        ui.until("the job to end", || !JOB.get_untracked().running);
+        assert_eq!(ui.read(&JOB).outcome, Some(("Stopped".into(), false)));
+    }
+}

@@ -1,116 +1,163 @@
-//! The app: its cell (the state, saved, and the only ways to change it)
-//! and its window. `ax dev` hot-patches all of this library.
-use aio::ui::prelude::*;
+//! rt-aio: a small IDE for Rattle. Left: projects and files. Middle: the
+//! editor and the output. Right: the project's actions and Rattle's
+//! readiness, each missing piece one click away.
+//!
+//! What lasts (projects, the open file, the tabs, where Rattle is) is the
+//! `Ide` cell; what a session sees come and go (a job's output, the
+//! machine's probe, the editor's text) lives in `ui`'s globals.
 
-/// What the app keeps: each change shown at once and saved within 100 ms
-/// (`coalesce`: aio's debounced writes), its history kept (`ax events`).
-/// A field of a type of your own: put `#[aio::data]` on that type (it is
-/// saved and sent; aio brings serde, so no dependency to add).
-#[aio::cell(persist, coalesce, id = "counter")]
-pub struct Counter {
-    pub count: i64,
+pub mod doctor;
+pub mod highlight;
+pub mod project;
+pub mod sys;
+mod ui;
+
+pub use ui::App;
+
+#[aio::data]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Left {
+    #[default]
+    Projects,
+    Files,
+}
+
+#[aio::data]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Right {
+    #[default]
+    Project,
+    Rattle,
+}
+
+#[aio::cell(persist, coalesce, id = "ide")]
+pub struct Ide {
+    /// Project folders, in the order they were added.
+    pub projects: Vec<String>,
+    pub current: Option<String>,
+    /// The file in the editor.
+    pub open: Option<String>,
+    pub left: Left,
+    pub right: Right,
+    /// The Rattle checkout the person chose; `None`: found by itself.
+    pub rattle_home: Option<String>,
+    /// Where new projects go; `None`: ~/RattleProjects.
+    pub projects_dir: Option<String>,
+    /// The binary Run aims at; `None`: the project's first.
+    pub target: Option<String>,
+    /// The current project's open folders, relative to it.
+    pub expanded: Vec<String>,
 }
 
 #[aio::methods]
-impl Counter {
-    /// Count `by` more (or less).
-    pub fn add(&mut self, by: i64) {
-        self.count += by;
+impl Ide {
+    /// Adds a project folder (once) and opens it.
+    pub fn add_project(&mut self, path: String) -> aio::Result {
+        let path = path.trim_end_matches('/').to_string();
+        aio::ensure!(path.starts_with('/'), "Pick the project's folder.");
+        if !self.projects.contains(&path) {
+            self.projects.push(path.clone());
+        }
+        self.select(path)
     }
 
-    pub fn reset(&mut self) {
-        self.count = 0;
+    pub fn select(&mut self, path: String) -> aio::Result {
+        aio::ensure!(self.projects.contains(&path), "{path} isn't in the project list.");
+        if self.current.as_deref() != Some(&path) {
+            self.current = Some(path);
+            self.open = None;
+            self.target = None;
+            self.expanded = vec!["src".into()];
+        }
+        self.left = Left::Files;
+        Ok(())
     }
-}
 
-aio::client!(Counter, counter);
+    /// Takes a project off the list; its files stay.
+    pub fn remove_project(&mut self, path: String) {
+        self.projects.retain(|p| *p != path);
+        if self.current.as_deref() == Some(&path) {
+            self.current = None;
+            self.open = None;
+            self.left = Left::Projects;
+        }
+    }
 
-/// The window: the count, and the buttons that change it. `part(|c| &c.count)`
-/// is a handle on that field: a view reading it (`"{n}"`, `n.get()`)
-/// re-renders only when the field changes (aio's signal per cell).
-#[component]
-pub fn App() -> View {
-    use_live();
-    let n = part(|c| &c.count);
-    rsx! {
-        // The page's CSS, as `[ui]` in aio.toml asks: aio's first (the tokens in
-        // the app's one hue, the kit's controls, and under `theme = "auto"` a
-        // finished look for plain elements while assets/style.css holds no
-        // rule), then yours. Light or dark as `[ui] scheme` says (the OS's).
-        style { {aio::use_css!("assets/style.css")} }
-        main { class: "container", style: "max-width:40rem",
-            h1 { "data-t": "count", "{n}" }
-            controls::Controls {}
+    pub fn open_file(&mut self, path: Option<String>) {
+        self.open = path;
+    }
+
+    pub fn show_left(&mut self, tab: Left) -> aio::Result {
+        aio::ensure!(tab == Left::Projects || self.current.is_some(), "Open a project first.");
+        self.left = tab;
+        Ok(())
+    }
+
+    pub fn show_right(&mut self, tab: Right) {
+        self.right = tab;
+    }
+
+    pub fn set_rattle_home(&mut self, path: Option<String>) {
+        self.rattle_home = path;
+    }
+
+    pub fn set_projects_dir(&mut self, path: Option<String>) {
+        self.projects_dir = path;
+    }
+
+    pub fn pick_target(&mut self, label: Option<String>) {
+        self.target = label;
+    }
+
+    /// Opens or closes a folder of the file tree.
+    pub fn toggle_dir(&mut self, rel: String) {
+        match self.expanded.iter().position(|d| *d == rel) {
+            Some(i) => _ = self.expanded.remove(i),
+            None => self.expanded.push(rel),
         }
     }
 }
 
-/// Views in another module (a page, a panel): `client!` made `part`, `Ui`
-/// (what `act!` calls through), `counter()` and the rest at the crate's
-/// root, and a `prelude` with them and the view API. A module in a file of
-/// its own (`mod controls;`, src/controls.rs) takes it with
-/// `use crate::prelude::*;`.
-mod controls {
-    use super::prelude::*;
-
-    #[component]
-    pub fn Controls() -> View {
-        let n = part(|c| &c.count);
-        rsx! {
-            div { style: "display:flex; gap:.5rem",
-                button { class: aio::ui::btn("primary"), onclick: move |_| act!(add(1)), "Add" }
-                button { class: aio::ui::btn("ghost"), onclick: move |_| act!(add(-1)), "Subtract" }
-                button { class: aio::ui::btn("ghost"), disabled: n.get() == 0, onclick: move |_| act!(reset()), "Reset" }
-            }
-        }
-    }
-}
-
-/// The app in a browser (`ax dev --web`, `ax build --web`): the same
-/// window, its cell kept in the browser's storage under the app's id.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn web() {
-    let id = option_env!("AIORT_APP_ID").unwrap_or(env!("CARGO_PKG_NAME"));
-    _ = SOURCE.set(aio::Source::Local(aio::Handle::saved(id)));
-    aio::web::launch(App);
-}
+aio::client!(Ide, ide);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aio::testing::TestUi;
 
-    /// The cell alone, no window: its methods as the app calls them, in
-    /// memory (milliseconds; a refused call is a value to assert on).
     #[test]
-    fn the_count_adds_and_resets() {
-        let h = aio::Handle::<Counter>::memory();
-        h.add(2).unwrap();
-        h.add(-1).unwrap();
-        assert_eq!(h.state().count, 1);
-        h.reset().unwrap();
-        assert_eq!(h.state().count, 0);
+    fn projects_are_added_once_and_opened() {
+        let h = aio::Handle::<Ide>::memory();
+        h.add_project("/p/one/".into()).unwrap();
+        h.add_project("/p/two".into()).unwrap();
+        h.add_project("/p/one".into()).unwrap();
+        let s = h.state();
+        assert_eq!(s.projects, ["/p/one", "/p/two"]);
+        assert_eq!((s.current.as_deref(), s.left, s.expanded.clone()), (Some("/p/one"), Left::Files, vec!["src".to_string()]));
+        assert!(h.add_project("relative".into()).is_err());
+        assert!(h.select("/elsewhere".into()).is_err());
     }
 
-    /// The window, drawn in the engine the app's window runs.
     #[test]
-    fn the_buttons_count_and_reset() {
-        let mut ui = TestUi::new(App);
-        assert_eq!(ui.text("count"), "0");
-        assert!(ui.disabled("ResetButton"), "nothing to reset");
-        ui.click("AddButton");
-        ui.click("AddButton");
-        ui.click("SubtractButton");
-        assert_eq!(ui.text("count"), "1");
-        ui.click("ResetButton");
-        assert_eq!(ui.text("count"), "0");
+    fn switching_projects_closes_the_file_and_removing_keeps_others() {
+        let h = aio::Handle::<Ide>::memory();
+        h.add_project("/p/one".into()).unwrap();
+        h.open_file(Some("/p/one/src/main.rt".into())).unwrap();
+        h.toggle_dir("src/a".into()).unwrap();
+        h.select("/p/one".into()).unwrap();
+        assert_eq!(h.state().open.as_deref(), Some("/p/one/src/main.rt"), "the same project keeps its file");
+        assert_eq!(h.state().expanded, ["src", "src/a"]);
+        h.toggle_dir("src".into()).unwrap();
+        assert_eq!(h.state().expanded, ["src/a"]);
+        h.add_project("/p/two".into()).unwrap();
+        assert_eq!(h.state().open, None);
+        h.remove_project("/p/two".into()).unwrap();
+        let s = h.state();
+        assert_eq!((s.projects.clone(), s.current.clone(), s.left), (vec!["/p/one".to_string()], None, Left::Projects));
+        assert!(h.show_left(Left::Files).is_err(), "no project, no files");
     }
 
-    /// A field renamed or removed by mistake fails here, not in a release:
-    /// the file is the shape the last one saved (check it in).
     #[test]
     fn the_saved_shape_is_as_kept() {
-        aio::testing::saved_shape("saved-shape.json").cell::<Counter>().check();
+        aio::testing::saved_shape("saved-shape.json").cell::<Ide>().check();
     }
 }

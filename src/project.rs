@@ -1,0 +1,314 @@
+//! A Rattle project as plain data: the files a new one starts with, its
+//! targets, its link to the Rattle checkout, its file tree and its commands.
+//! No I/O here: `sys` reads and writes, this decides.
+
+/// A project's name: a crate name, as `cargo new` takes it.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let ok_start = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
+    let ok_rest = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    match () {
+        _ if name.is_empty() => Err("Give the project a name.".into()),
+        _ if name.len() > 64 => Err("Use at most 64 characters.".into()),
+        _ if !ok_start || !ok_rest => {
+            Err("Use lowercase letters, digits and _ (like hello_world), starting with a letter.".into())
+        }
+        _ if ["test", "main", "core", "std", "alloc", "self", "crate", "super"].contains(&name) => {
+            Err(format!("\"{name}\" is reserved; pick another name."))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The Bazel module path a project points at: the checkout's `rattle/` folder.
+pub fn module_root(rattle_home: &str) -> String {
+    format!("{}/rattle", rattle_home.trim_end_matches('/'))
+}
+
+/// The files of a new project, like `cargo new`: a binary that prints a
+/// greeting, one test, and the Bazel files that tie it to Rattle.
+/// Used when there is no checkout yet to copy them from.
+const RULES_RUST: &str = "bazel_dep(name = \"rules_rust\", version = \"0.74.0\")";
+const RUST: &str = r#"rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    extra_exec_rustc_flags = ["-Clink-arg=-fuse-ld=bfd"],
+    extra_rustc_flags = [
+        "-Copt-level=3",
+        "-Clink-arg=-fuse-ld=bfd",
+        "-Clink-arg=-Wl,--build-id=sha1",
+    ],
+    versions = ["nightly/2026-08-15"],
+)
+use_repo(rust, "rust_toolchains")"#;
+
+/// The Rust toolchain lines a project's MODULE.bazel needs, from Rattle's own
+/// MODULE.bazel (`rattle_module`): rules_rust reads only the root module's, and
+/// Rattle registers its own only as a dev dependency.
+pub fn toolchain(rattle_module: Option<&str>) -> String {
+    let m = rattle_module.unwrap_or("");
+    let dep = m.lines().find(|l| l.starts_with("bazel_dep(name = \"rules_rust\"")).unwrap_or(RULES_RUST);
+    let rust = m
+        .find("rust = use_extension(")
+        .and_then(|a| m[a..].find("use_repo(rust").map(|b| (a, a + b)))
+        .and_then(|(a, b)| m[b..].find('\n').map(|e| &m[a..b + e]))
+        .unwrap_or(RUST);
+    format!("{dep}\n\n# The Rust that Rattle builds with: rules_rust reads only this, the root module.\n{rust}\n\nregister_toolchains(\"@rust_toolchains//:all\")\n")
+}
+
+pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_module: Option<&str>) -> Vec<(&'static str, String)> {
+    vec![
+        ("MODULE.bazel", format!("\"\"\"{name}: a Rattle program.\"\"\"\n\nmodule(name = \"{name}\")\n\nbazel_dep(name = \"rattle\")\n{}", toolchain(rattle_module))),
+        (".bazelversion", format!("{bazel_version}\n")),
+        (
+            ".bazelrc",
+            "build --@rules_rust//rust/toolchain/channel=nightly\nbuild --incompatible_strict_action_env\nbuild --sandbox_default_allow_network=false\ntest --test_output=errors\n# Where Rattle is on this machine (rt-aio writes it; git ignores it).\ntry-import %workspace%/user.bazelrc\n".into(),
+        ),
+        ("user.bazelrc", user_bazelrc(rattle_home)),
+        (".gitignore", "/bazel-*\n/MODULE.bazel.lock\n/user.bazelrc\n".into()),
+        (
+            "BUILD.bazel",
+            format!(
+                "load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_test\")\n\nrattle_binary(\n    name = \"{name}\",\n    deps = [\"@rattle//library/std\"],\n)\n\nrattle_test(\n    name = \"tests\",\n    size = \"small\",\n    crate = \":{name}\",\n)\n"
+            ),
+        ),
+        (
+            "src/main.rt",
+            "//! Prints a greeting. Printing is IO, so `main` is `#[unconfined]`.\n\n#[unconfined]\nfn main() {\n    println!(\"Hello, world!\");\n}\n\n#[test]\nfn adds() {\n    assert!(2 + 2 == 4);\n}\n".into(),
+        ),
+        (
+            "proofs/Lib.antt",
+            "-- Proofs of the goals in src/. The default tactic tries each goal no proof here answers.\nfrom RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n".into(),
+        ),
+        (
+            "README.md",
+            format!(
+                "# {name}\n\nA [Rattle](https://github.com/anthropics/rattle) program.\n\n```sh\nbazel run //:{name}    # prove, build and run it\nbazel test //...        # run its tests\n```\n"
+            ),
+        ),
+    ]
+}
+
+pub fn user_bazelrc(rattle_home: &str) -> String {
+    format!("common --override_module=rattle={}\n", module_root(rattle_home))
+}
+
+/// How a project finds Rattle.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    Ok,
+    /// No `user.bazelrc` override and no `local_path_override`.
+    Missing,
+    /// It points elsewhere: the path it names.
+    Elsewhere(String),
+}
+
+pub fn link(user_bazelrc: Option<&str>, module: &str, rattle_home: &str) -> Link {
+    if module.contains("local_path_override") {
+        return Link::Ok;
+    }
+    let named = user_bazelrc.and_then(|t| {
+        t.lines().filter(|l| !l.trim_start().starts_with('#')).find_map(|l| l.split("--override_module=rattle=").nth(1))
+    });
+    match named.map(|p| p.trim().trim_end_matches('/')) {
+        None => Link::Missing,
+        Some(p) if p == module_root(rattle_home) => Link::Ok,
+        Some(p) => Link::Elsewhere(p.to_string()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Binary,
+    Library,
+    Test,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub label: String,
+    pub kind: Kind,
+}
+
+/// The Rattle targets in a project's BUILD files, given as (package, text).
+pub fn targets(builds: &[(String, String)]) -> Vec<Target> {
+    let mut out = vec![];
+    for (pkg, text) in builds {
+        for (rule, kind) in [("rattle_binary(", Kind::Binary), ("rattle_library(", Kind::Library), ("rattle_test(", Kind::Test)] {
+            for (at, _) in text.match_indices(rule) {
+                if text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let call = &text[at + rule.len()..];
+                let call = &call[..call.find("\n)").unwrap_or(call.len())];
+                let name = call.split("name").skip(1).find_map(|rest| {
+                    let rest = rest.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
+                    rest.split('"').next()
+                });
+                if let Some(n) = name {
+                    out.push(Target { label: format!("//{pkg}:{n}"), kind });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One row of the file tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub path: String,
+    pub name: String,
+    pub depth: usize,
+    pub dir: bool,
+    pub open: bool,
+}
+
+/// The rows that show: an entry shows when every folder above it is open.
+/// `entries` are paths relative to the project, in tree order.
+pub fn rows(entries: &[(String, bool)], open: &[String]) -> Vec<Row> {
+    entries
+        .iter()
+        .filter(|(p, _)| {
+            let parts: Vec<&str> = p.split('/').collect();
+            (1..parts.len()).all(|n| open.contains(&parts[..n].join("/")))
+        })
+        .map(|(p, dir)| Row {
+            path: p.clone(),
+            name: p.rsplit('/').next().unwrap_or(p).to_string(),
+            depth: p.matches('/').count(),
+            dir: *dir,
+            open: *dir && open.contains(p),
+        })
+        .collect()
+}
+
+/// What the right panel's buttons do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Run,
+    Debug,
+    Test,
+    Build,
+    Check,
+    Clean,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Run => "Run",
+            Action::Debug => "Debug",
+            Action::Test => "Test",
+            Action::Build => "Build",
+            Action::Check => "Check proofs",
+            Action::Clean => "Clean",
+        }
+    }
+
+    /// Whether it needs a binary to aim at.
+    pub fn needs_binary(self) -> bool {
+        matches!(self, Action::Run | Action::Debug)
+    }
+}
+
+/// Bazel's arguments for an action on `target` (a label, for Run, Debug and Check).
+pub fn bazel_args(action: Action, target: Option<&str>) -> Result<Vec<String>, String> {
+    let plain = ["--color=no", "--curses=no"];
+    let with = |verb: &str, rest: &[&str]| {
+        std::iter::once(verb).chain(plain).chain(rest.iter().copied()).map(String::from).collect::<Vec<_>>()
+    };
+    let aim = || target.ok_or_else(|| "This project has no rattle_binary to aim at.".to_string());
+    Ok(match action {
+        Action::Run => with("run", &[aim()?]),
+        // The backtrace only if it stopped (a crash): `bt` on an ended program fails
+        // the batch. gdb exits with the program's code.
+        Action::Debug => with("run", &[r#"--run_under=gdb -q -batch -return-child-result -ex run -ex "python gdb.selected_inferior().pid and gdb.execute('bt')""#, aim()?]),
+        Action::Test => with("test", &["//..."]),
+        Action::Build => with("build", &["//..."]),
+        Action::Check => with("run", &[&format!("{}.dev", aim()?)]),
+        Action::Clean => vec!["clean".into()],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_crate_names() {
+        assert!(check_name("hello_world").is_ok());
+        assert!(check_name("app2").is_ok());
+        for bad in ["", "Hello", "2fast", "my-app", "a b", "test"] {
+            assert!(check_name(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn a_new_project_builds_its_binary_and_tests() {
+        let files = template("demo", "/opt/rattle/", "9.3.1", None);
+        let get = |p: &str| files.iter().find(|(f, _)| *f == p).map(|(_, t)| t.as_str()).unwrap();
+        assert!(get("MODULE.bazel").contains("module(name = \"demo\")"));
+        assert_eq!(get("user.bazelrc"), "common --override_module=rattle=/opt/rattle/rattle\n");
+        assert_eq!(get(".bazelversion"), "9.3.1\n");
+        assert!(get("src/main.rt").contains("fn main()") && get("src/main.rt").contains("#[test]"));
+        let t = targets(&[(String::new(), get("BUILD.bazel").to_string())]);
+        assert_eq!(t, [Target { label: "//:demo".into(), kind: Kind::Binary }, Target { label: "//:tests".into(), kind: Kind::Test }]);
+        assert_eq!(link(Some(get("user.bazelrc")), get("MODULE.bazel"), "/opt/rattle"), Link::Ok);
+        assert!(get("MODULE.bazel").contains("register_toolchains(\"@rust_toolchains//:all\")"));
+        assert!(get("proofs/Lib.antt").contains("as default_tactic"));
+    }
+
+    #[test]
+    fn the_toolchain_follows_the_checkout() {
+        let rattle = "bazel_dep(name = \"rules_rust\", version = \"9.9.9\")\nrust = use_extension(\"@rules_rust//rust:extensions.bzl\", \"rust\")\nrust.toolchain(versions = [\"nightly/2099-01-01\"])\nuse_repo(rust, \"rust_toolchains\")\n\nregister_toolchains(\"@rust_toolchains//:all\", dev_dependency = True)\n";
+        let t = toolchain(Some(rattle));
+        assert!(t.starts_with("bazel_dep(name = \"rules_rust\", version = \"9.9.9\")\n"));
+        assert!(t.contains("rust.toolchain(versions = [\"nightly/2099-01-01\"])\nuse_repo(rust, \"rust_toolchains\")\n"));
+        assert!(!t.contains("dev_dependency"));
+        assert!(toolchain(None).contains("nightly/2026-08-15"), "no checkout yet: the known one");
+    }
+
+    #[test]
+    fn the_link_to_rattle() {
+        let m = "bazel_dep(name = \"rattle\")";
+        assert_eq!(link(None, m, "/r"), Link::Missing);
+        assert_eq!(link(Some("# common --override_module=rattle=/r/rattle"), m, "/r"), Link::Missing);
+        assert_eq!(link(Some("common --override_module=rattle=/x/rattle\n"), m, "/r"), Link::Elsewhere("/x/rattle".into()));
+        assert_eq!(link(None, "local_path_override(module_name = \"rattle\")", "/r"), Link::Ok);
+    }
+
+    #[test]
+    fn targets_in_packages() {
+        let b = "load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\n\nrattle_library(\n    name = \"hive\",\n    deps = [],\n)\nmy_rattle_binary(name = \"no\")\n";
+        assert_eq!(targets(&[("hive".into(), b.into())]), [Target { label: "//hive:hive".into(), kind: Kind::Library }]);
+    }
+
+    #[test]
+    fn the_tree_shows_open_folders_only() {
+        let e: Vec<(String, bool)> =
+            [("src", true), ("src/a", true), ("src/a/x.rt", false), ("src/main.rt", false), ("BUILD.bazel", false)]
+                .iter()
+                .map(|(p, d)| (p.to_string(), *d))
+                .collect();
+        let names = |open: &[&str]| {
+            let open: Vec<String> = open.iter().map(|s| s.to_string()).collect();
+            rows(&e, &open).into_iter().map(|r| r.path).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&[]), ["src", "BUILD.bazel"]);
+        assert_eq!(names(&["src"]), ["src", "src/a", "src/main.rt", "BUILD.bazel"]);
+        assert_eq!(names(&["src", "src/a"]).len(), 5);
+        assert_eq!(names(&["src/a"]), ["src", "BUILD.bazel"], "a closed parent hides its open child");
+        let r = &rows(&e, &["src".into()])[2];
+        assert_eq!((r.name.as_str(), r.depth, r.dir), ("main.rt", 1, false));
+    }
+
+    #[test]
+    fn commands_per_action() {
+        assert_eq!(bazel_args(Action::Run, Some("//:demo")).unwrap(), ["run", "--color=no", "--curses=no", "//:demo"]);
+        assert_eq!(bazel_args(Action::Check, Some("//:demo")).unwrap().last().unwrap(), "//:demo.dev");
+        assert_eq!(bazel_args(Action::Test, None).unwrap()[0], "test");
+        assert!(bazel_args(Action::Debug, Some("//:d")).unwrap()[3].starts_with("--run_under=gdb"));
+        assert!(bazel_args(Action::Run, None).is_err());
+        assert_eq!(bazel_args(Action::Clean, None).unwrap(), ["clean"]);
+    }
+}

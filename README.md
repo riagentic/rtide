@@ -1,25 +1,38 @@
 # rt-aio
 
-An [aio-rs](https://github.com/riagentic/aio-rs) app (app): a desktop window on a saved cell.
+A small desktop IDE for [Rattle](https://github.com/anthropics/rattle), built with
+[aio-rs](https://github.com/riagentic/aio-rs). Start it, make a project, press Run.
 
-```sh
-ax dev rt-aio                 # the window; a saved edit hot-patches in
-ax test rt-aio                # its tests
-ax build rt-aio               # its installable app (ax build rt-aio --list: every kind)
-ax dev rt-aio --web           # the same window in a browser
-ax build rt-aio --android     # signed APKs for a phone
-ax release rt-aio             # a signed release for its users' updates
+| Area | What it does |
+|---|---|
+| Left: **Projects** | your Rattle projects; **＋ New** lays one out like `cargo new`, **Open…** adds an existing one |
+| Left: **Files** | the open project's file tree; ＋ new file, ↻ refresh, ↗ show in the file manager |
+| Middle | the editor (Rattle, AnTT and Bazel highlighting) over the output of the last job |
+| Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean |
+| Right: **Rattle** | what Rattle needs on this machine (CPU, gcc, git, curl, Rust, musl target, Bazelisk, the source, the compiler, gdb), with its version and location; each missing piece installs with one click, or **Fix all** |
+
+Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project.
+
+A new project:
+
+```
+hello/
+  MODULE.bazel   module(name = "hello"), bazel_dep(name = "rattle")
+  .bazelrc       Rattle's build options; reads user.bazelrc
+  user.bazelrc   where Rattle is on this machine (git-ignored; the IDE writes and fixes it)
+  BUILD.bazel    rattle_binary "hello" + rattle_test "tests"
+  src/main.rt    Hello, world! and one #[test]
 ```
 
-A fresh clone builds as it is: Cargo.toml takes aio-rs from crates.io (aio-rs v0.8.1), Cargo.lock
-pins its exact release. `ax pin` says which; `ax pin <version>` (or `main`, `latest`,
-an aio-rs checkout's folder) moves the app to another.
-Needs: `ax` (aio-rs's install script, or `cargo install --locked --git https://github.com/riagentic/aio-rs aio-rs-cli`),
-then `ax setup` once per machine.
+Rattle's compiler builds from source once (4–6 hours, 32 GiB). The Rattle tab starts it in the
+background, shows its stage, and the build goes on if the IDE closes.
 
-Its version is `[app] version` (major.minor) in aio.toml; each build is
-`major.minor.<commit count>` (`-dirty.<hash>` from uncommitted changes).
-More targets in one `ax build`: `[build] targets` in aio.toml.
+```sh
+ax dev rt-aio      # run it; edits hot-patch in
+ax test rt-aio     # its tests
+ax build rt-aio    # an installable app for this OS
+```
 
-The app is `src/lib.rs`; `app/` is its launcher; aio.toml its one config.
-The guide: https://github.com/riagentic/aio-rs/blob/v0.8.1/docs/README.md
+The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
+readiness checks; `project.rs`: the project template, targets and commands; `highlight.rs`;
+`sys.rs`: all I/O). `app/` is its launcher, `aio.toml` its config.

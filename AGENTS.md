@@ -16,6 +16,8 @@ https://github.com/riagentic/aio-rs/blob/v0.8.1/docs/migration/README.md).
 ## Rules
 
 - Never end an app by process match (`pkill -f`, `killall`): `ax stop rt-aio`.
+- Never stop, signal or sign out anything the person started (their Rattle build, apps,
+  session): test a Stop or kill path only on processes the test itself started.
 - Never take over the person's screen: a window an agent opens goes on a nested display
   (`ax dev` and `ax start` do it with no terminal); `ax build rt-aio --smoke` runs headless.
 - Never script around `ax`: `ax expect` asserts, `ax state --watch` follows; every verb takes
