@@ -1,4 +1,3 @@
 # todo
 
-- [ ] Rename to rtide; make it a public repo (Apache-2.0) with its source, the published app and the locally built Rattle compiler as a release; Project page switch "Rattle compiler: Source | Prebuilt" (Prebuilt uses the published one) | asked 2026-12-20 | state: not started (after the panels) | waits for: nothing
-- [ ] README: screenshot or short video/animation of rtide, at 1/4 of the third monitor resolution | asked 2026-12-20 | state: not started (after the editor) | waits for: nothing
+- [ ] Move the old rt-aio app data (project my_test) into rtide | asked 2026-12-20 | state: OK given; rtide was closed, ax call needs it running | waits for: rtide started (or Open… ~/RattleProjects/my_test)

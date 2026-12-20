@@ -1,0 +1,19 @@
+# Changelog
+
+## v0.1.17 — 2026-12-20
+
+First public release.
+
+- Projects: a new one is laid out like `cargo new` (`-` allowed in its name); Run, Debug (gdb
+  backtrace), Test, Build, Check proofs and Clean; projects from older versions get Repair.
+- Rattle compiler: Prebuilt (downloads this repo's published compiler, checked by SHA-256) or
+  Source (builds it in the background; Stop ends only a build rtide started).
+- Mode: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program).
+- Editor: auto-indent, Ctrl+/ comment, Ctrl+F find, word completion (Ctrl+Space).
+- Files: F2 renames, Delete moves to the trash.
+- New projects share one Bazel cache, so only the first proves the standard library.
+- Jobs and git never follow the repository rtide was started in (GIT_DIR from a hook).
+- The window stays responsive while a job runs; resizable panels; theme switch (system, light,
+  dark); F1 shows version, license and repo.
+- Its own icon: a wave with a golden rattle on its crest.
+- The Rattle tab checks what Rattle needs and installs each missing piece with one click.
