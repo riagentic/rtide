@@ -36,6 +36,7 @@ fn ProjectPanel() -> View {
         let home = FACTS.with(|f| f.as_ref().map(|f| f.rattle.clone()));
         PROJ.with(|p| home.map(|h| project::link(p.user_bazelrc.as_deref(), &p.module, &h)))
     });
+    let repair = memo(|| PROJ.with(|p| !p.module.is_empty() && project::add_toolchain(&p.module, None).is_some()));
     let bins = memo(|| PROJ.with(|p| p.targets.iter().filter(|t| t.kind == Kind::Binary).map(|t| t.label.clone()).collect::<Vec<_>>()));
     let info = memo(|| {
         PROJ.with(|p| {
@@ -70,6 +71,12 @@ fn ProjectPanel() -> View {
                     },
                     _ => rsx! {},
                 }}
+                if repair.get() {
+                    Alert { "data-t": "toolchainProblem", tone: Tone::Warn, title: rsx! { "Made by an older rt-aio" },
+                        p { "It lacks the Rust toolchain in MODULE.bazel (Bazel can't find @rules_rust) and maybe proofs/Lib.antt. Repair adds what is missing." }
+                        Button { "data-t": "fixToolchain", size: Size::Sm, onclick: |_| fix_toolchain(), "Repair" }
+                    }
+                }
                 div { class: "actions",
                     Button { "data-t": "run", class: "wide", variant: Variant::Primary, disabled: disabled(Action::Run), onclick: |_| act_on(Action::Run), "▶  Run" }
                     Button { "data-t": "debug", disabled: disabled(Action::Debug), onclick: |_| act_on(Action::Debug), "🐞 Debug" }
@@ -121,6 +128,29 @@ fn fix_link() {
             toast("Linked to Rattle.", Tone::Success);
         }
         Err(e) => toast(format!("Couldn't write user.bazelrc: {e}"), Tone::Error),
+    }
+}
+
+/// Brings a project from an older rt-aio up to the template: the Rust
+/// toolchain in MODULE.bazel, and proofs/Lib.antt if it has none.
+fn fix_toolchain() {
+    let (root, module) = PROJ.with_untracked(|p| (p.root.clone(), p.module.clone()));
+    let rattle = sys::read_opt(&format!("{}/MODULE.bazel", project::module_root(&super::rattle_home())));
+    let Some(fixed) = project::add_toolchain(&module, rattle.as_deref()) else { return };
+    let lib = format!("{root}/proofs/Lib.antt");
+    let proofs = || {
+        if sys::read_opt(&lib).is_some() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(format!("{root}/proofs")).map_err(|e| e.to_string())?;
+        sys::write_text(&lib, project::PROOFS_LIB)
+    };
+    match sys::write_text(&format!("{root}/MODULE.bazel"), &fixed).and_then(|()| proofs()) {
+        Ok(()) => {
+            refresh();
+            toast("Repaired: it builds like a new project.", Tone::Success);
+        }
+        Err(e) => toast(format!("Couldn't repair it: {e}"), Tone::Error),
     }
 }
 

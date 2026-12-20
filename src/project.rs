@@ -55,6 +55,16 @@ pub fn toolchain(rattle_module: Option<&str>) -> String {
     format!("{dep}\n\n# The Rust that Rattle builds with: rules_rust reads only this, the root module.\n{rust}\n\nregister_toolchains(\"@rust_toolchains//:all\")\n")
 }
 
+/// A new project's proofs/Lib.antt: without it even `2 + 2 == 4` has an unanswered goal.
+pub const PROOFS_LIB: &str = "-- Proofs of the goals in src/. The default tactic tries each goal no proof here answers.\nfrom RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n";
+
+/// A project made before its MODULE.bazel carried the Rust toolchain (its
+/// .bazelrc names `@rules_rust`, which Bazel then can't find): the module with
+/// the toolchain added, or `None` when it has it.
+pub fn add_toolchain(module: &str, rattle_module: Option<&str>) -> Option<String> {
+    (!module.contains("bazel_dep(name = \"rules_rust\"")).then(|| format!("{}\n{}", module.trim_end(), toolchain(rattle_module)))
+}
+
 pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_module: Option<&str>) -> Vec<(&'static str, String)> {
     vec![
         ("MODULE.bazel", format!("\"\"\"{name}: a Rattle program.\"\"\"\n\nmodule(name = \"{name}\")\n\nbazel_dep(name = \"rattle\")\n{}", toolchain(rattle_module))),
@@ -77,7 +87,7 @@ pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_modul
         ),
         (
             "proofs/Lib.antt",
-            "-- Proofs of the goals in src/. The default tactic tries each goal no proof here answers.\nfrom RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n".into(),
+            PROOFS_LIB.into(),
         ),
         (
             "README.md",
@@ -266,6 +276,10 @@ mod tests {
         assert!(t.contains("rust.toolchain(versions = [\"nightly/2099-01-01\"])\nuse_repo(rust, \"rust_toolchains\")\n"));
         assert!(!t.contains("dev_dependency"));
         assert!(toolchain(None).contains("nightly/2026-08-15"), "no checkout yet: the known one");
+        let old = "module(name = \"my_test\")\n\nbazel_dep(name = \"rattle\")\n";
+        let fixed = add_toolchain(old, Some(rattle)).unwrap();
+        assert!(fixed.starts_with(old) && fixed.contains("bazel_dep(name = \"rules_rust\", version = \"9.9.9\")"));
+        assert_eq!(add_toolchain(&fixed, Some(rattle)), None, "once is enough");
     }
 
     #[test]
