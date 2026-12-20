@@ -1,6 +1,7 @@
 //! A Rattle project as plain data: the files a new one starts with, its
 //! targets, its link to the Rattle checkout, its file tree and its commands.
 //! No I/O here: `sys` reads and writes, this decides.
+use crate::Mode;
 
 /// A project's name: a crate name, as `cargo new` takes it.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -78,7 +79,8 @@ pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_modul
         (
             "BUILD.bazel",
             format!(
-                "load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_test\")\n\nrattle_binary(\n    name = \"{name}\",\n    deps = [\"@rattle//library/std\"],\n)\n\nrattle_test(\n    name = \"tests\",\n    size = \"small\",\n    crate = \":{name}\",\n)\n"
+                "load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_test\")\n\nrattle_binary(\n    name = \"{name}\",\n    deps = [\"@rattle//library/std\"],\n)\n\nrattle_test(\n    name = \"tests\",\n    size = \"small\",\n    crate = \":{name}\",\n)\n{}",
+                mode_rules(name)
             ),
         ),
         (
@@ -163,6 +165,42 @@ pub fn targets(builds: &[(String, String)]) -> Vec<Target> {
     out
 }
 
+/// A mode's target name suffix: `NAME_unproved`, `NAME_release`.
+pub fn suffix(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Proved => "",
+        Mode::Unproved => "_unproved",
+        Mode::Release => "_release",
+    }
+}
+
+/// What the mode picker says.
+pub fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Proved => "Proved: checks every proof",
+        Mode::Unproved => "Unproved: no proofs, fastest build",
+        Mode::Release => "Release: proved, fastest program (O3)",
+    }
+}
+
+/// The label Run builds in `mode`.
+pub fn in_mode(label: &str, mode: Mode) -> String {
+    format!("{label}{}", suffix(mode))
+}
+
+/// A binary's unproved and release builds, for its BUILD.bazel. `manual`:
+/// `//...` (Build, Test) leaves them out.
+pub fn mode_rules(name: &str) -> String {
+    format!(
+        "\nrattle_binary(\n    name = \"{name}_unproved\",\n    proved = False,\n    tags = [\"manual\"],\n    deps = [\"@rattle//library/std\"],\n)\n\nrattle_binary(\n    name = \"{name}_release\",\n    o3 = True,\n    tags = [\"manual\"],\n    deps = [\"@rattle//library/std\"],\n)\n"
+    )
+}
+
+/// A mode's build of another binary in `all`, not one to pick by itself.
+pub fn is_mode_build(label: &str, all: &[Target]) -> bool {
+    [Mode::Unproved, Mode::Release].iter().any(|&m| label.strip_suffix(suffix(m)).is_some_and(|base| all.iter().any(|t| t.label == base)))
+}
+
 /// One row of the file tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -245,6 +283,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn modes_build_their_own_targets() {
+        assert_eq!(in_mode("//:demo", Mode::Proved), "//:demo");
+        assert_eq!(in_mode("//:demo", Mode::Unproved), "//:demo_unproved");
+        assert_eq!(in_mode("//:demo", Mode::Release), "//:demo_release");
+        let files = template("demo", "/opt/rattle/", "9.3.1", None);
+        let build = &files.iter().find(|(f, _)| *f == "BUILD.bazel").unwrap().1;
+        let t = targets(&[(String::new(), build.clone())]);
+        let labels: Vec<_> = t.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["//:demo", "//:demo_unproved", "//:demo_release", "//:tests"]);
+        assert!(build.contains("proved = False") && build.contains("o3 = True") && build.matches("tags = [\"manual\"]").count() == 2, "//... leaves them out");
+        assert!(!is_mode_build("//:demo", &t) && is_mode_build("//:demo_unproved", &t) && is_mode_build("//:demo_release", &t));
+        let alone = [Target { label: "//:x_release".into(), kind: Kind::Binary }];
+        assert!(!is_mode_build("//:x_release", &alone), "a binary named so with no base is its own");
+    }
+
+    #[test]
     fn names_are_crate_names() {
         assert!(check_name("hello_world").is_ok());
         assert!(check_name("app2").is_ok());
@@ -262,7 +316,7 @@ mod tests {
         assert_eq!(get(".bazelversion"), "9.3.1\n");
         assert!(get("src/main.rt").contains("fn main()") && get("src/main.rt").contains("#[test]"));
         let t = targets(&[(String::new(), get("BUILD.bazel").to_string())]);
-        assert_eq!(t, [Target { label: "//:demo".into(), kind: Kind::Binary }, Target { label: "//:tests".into(), kind: Kind::Test }]);
+        assert_eq!((t[0].label.as_str(), t[0].kind, t.last().unwrap().label.as_str(), t.last().unwrap().kind), ("//:demo", Kind::Binary, "//:tests", Kind::Test));
         assert_eq!(link(Some(get("user.bazelrc")), get("MODULE.bazel"), "/opt/rattle"), Link::Ok);
         assert!(get("MODULE.bazel").contains("register_toolchains(\"@rust_toolchains//:all\")"));
         assert!(get("proofs/Lib.antt").contains("as default_tactic"));

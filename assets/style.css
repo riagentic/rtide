@@ -119,6 +119,8 @@ code { font-family: var(--mono); font-size: 12px; }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .actions .wide { grid-column: 1 / -1; }
 .actions .aio-btn { justify-content: center; }
+.mode { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.mode select { flex: 1; font: inherit; }
 .props { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; margin: 0; font-size: 12px; }
 .props dt { color: var(--soft); }
 .props dd { margin: 0; min-width: 0; word-break: break-all; }

@@ -4,7 +4,7 @@ use super::{FACTS, JOB, PROJ, SCANNING, act_on, aim, pick_folder, refresh, revea
 use crate::doctor::{self, Check, State};
 use crate::prelude::*;
 use crate::project::{self, Action, Kind, Link};
-use crate::{Right, sys};
+use crate::{Mode, Right, sys};
 use aio::kit::{Alert, Button, EmptyState, Size, Spinner, Tab, Tabs, Tone, Variant, toast};
 
 #[component]
@@ -37,7 +37,7 @@ fn ProjectPanel() -> View {
         PROJ.with(|p| home.map(|h| project::link(p.user_bazelrc.as_deref(), &p.module, &h)))
     });
     let repair = memo(|| PROJ.with(|p| !p.module.is_empty() && project::add_toolchain(&p.module, None).is_some()));
-    let bins = memo(|| PROJ.with(|p| p.targets.iter().filter(|t| t.kind == Kind::Binary).map(|t| t.label.clone()).collect::<Vec<_>>()));
+    let bins = memo(|| PROJ.with(|p| p.targets.iter().filter(|t| t.kind == Kind::Binary && !project::is_mode_build(&t.label, &p.targets)).map(|t| t.label.clone()).collect::<Vec<_>>()));
     let info = memo(|| {
         PROJ.with(|p| {
             let files = p.entries.iter().filter(|(_, d)| !d).count();
@@ -45,6 +45,12 @@ fn ProjectPanel() -> View {
             let tests = p.targets.iter().filter(|t| t.kind == Kind::Test).count();
             (files, bazel, tests)
         })
+    });
+    let mode = part(|c| &c.mode);
+    let no_mode = memo(move || {
+        let m = mode.get();
+        let aimed = target.with(|_| bins.with(|_| aim()));
+        aimed.filter(|a| m != Mode::Proved && !PROJ.with(|p| p.targets.iter().any(|t| t.label == project::in_mode(a, m))))
     });
     let aimed = memo(move || target.with(|_| bins.with(|_| aim().unwrap_or_else(|| "—".into()))));
     let disabled = move |a: Action| running.get() || !ready.get() || (a.needs_binary() && bins.with(Vec::is_empty));
@@ -75,6 +81,24 @@ fn ProjectPanel() -> View {
                     Alert { "data-t": "toolchainProblem", tone: Tone::Warn, title: rsx! { "Made by an older rt-aio" },
                         p { "It lacks the Rust toolchain in MODULE.bazel (Bazel can't find @rules_rust) and maybe proofs/Lib.antt. Repair adds what is missing." }
                         Button { "data-t": "fixToolchain", size: Size::Sm, onclick: |_| fix_toolchain(), "Repair" }
+                    }
+                }
+                div { class: "mode",
+                    label { r#for: "mode", "Mode" }
+                    select { id: "mode", "data-t": "mode",
+                        onchange: move |e| {
+                            let m = [Mode::Proved, Mode::Unproved, Mode::Release].into_iter().find(|m| format!("{m:?}") == e.value()).unwrap_or_default();
+                            _ = act!(set_mode(m));
+                        },
+                        for m in [Mode::Proved, Mode::Unproved, Mode::Release] {
+                            option { key: "{m:?}", value: "{m:?}", selected: mode.get() == m, {project::mode_label(m)} }
+                        }
+                    }
+                }
+                if let Some(a) = no_mode.get() {
+                    Alert { "data-t": "noModeBuild", tone: Tone::Warn, title: rsx! { "No {project::suffix(mode.get()).trim_start_matches('_')} build yet" },
+                        p { "BUILD.bazel has no {project::in_mode(&a, mode.get())}. Add gives this binary its unproved and release builds." }
+                        Button { "data-t": "addModes", size: Size::Sm, onclick: move |_| add_modes(a.clone()), "Add them" }
                     }
                 }
                 div { class: "actions",
@@ -128,6 +152,21 @@ fn fix_link() {
             toast("Linked to Rattle.", Tone::Success);
         }
         Err(e) => toast(format!("Couldn't write user.bazelrc: {e}"), Tone::Error),
+    }
+}
+
+/// Appends a binary's unproved and release builds to its package's BUILD.bazel.
+fn add_modes(label: String) {
+    let root = PROJ.with_untracked(|p| p.root.clone());
+    let Some((pkg, name)) = label.strip_prefix("//").and_then(|l| l.split_once(':')) else { return };
+    let file = if pkg.is_empty() { format!("{root}/BUILD.bazel") } else { format!("{root}/{pkg}/BUILD.bazel") };
+    let Some(text) = sys::read_opt(&file) else { return toast(format!("Couldn't read {file}"), Tone::Error) };
+    match sys::write_text(&file, &format!("{}\n{}", text.trim_end(), project::mode_rules(name))) {
+        Ok(()) => {
+            refresh();
+            toast("Added the unproved and release builds.", Tone::Success);
+        }
+        Err(e) => toast(format!("Couldn't write {file}: {e}"), Tone::Error),
     }
 }
 

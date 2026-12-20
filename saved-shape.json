@@ -4,6 +4,7 @@
       "current": "null",
       "expanded": [],
       "left": "string",
+      "mode": "string",
       "open": "null",
       "projects": [],
       "projects_dir": "null",
@@ -21,6 +22,7 @@
       "set_rattle_home",
       "set_projects_dir",
       "pick_target",
+      "set_mode",
       "toggle_dir"
     ],
     "retired": [],

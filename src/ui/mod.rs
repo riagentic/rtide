@@ -175,7 +175,7 @@ pub fn stop_job() {
 pub fn aim() -> Option<String> {
     let chosen = untrack(ide).target.clone();
     PROJ.with_untracked(|p| {
-        let bins = || p.targets.iter().filter(|t| t.kind == Kind::Binary);
+        let bins = || p.targets.iter().filter(|t| t.kind == Kind::Binary && !project::is_mode_build(&t.label, &p.targets));
         chosen.filter(|c| bins().any(|t| t.label == *c)).or_else(|| bins().next().map(|t| t.label.clone()))
     })
 }
@@ -183,7 +183,20 @@ pub fn aim() -> Option<String> {
 /// A right-panel button.
 pub fn act_on(action: Action) {
     let Some(root) = untrack(ide).current.clone() else { return };
-    let target = aim();
+    let mode = untrack(ide).mode;
+    let base = aim();
+    // Run and Debug build in the chosen mode; Check rechecks the proved crate.
+    let target = match (action, &base) {
+        (Action::Run | Action::Debug, Some(b)) => {
+            let t = project::in_mode(b, mode);
+            if !PROJ.with_untracked(|p| p.targets.iter().any(|x| x.label == t)) {
+                toast(format!("{t} isn't in BUILD.bazel: add the mode builds first."), Tone::Warn);
+                return;
+            }
+            Some(t)
+        }
+        _ => base,
+    };
     if action == Action::Debug && FACTS.with_untracked(|f| f.as_ref().is_some_and(|f| f.gdb.is_none())) {
         toast("Debug needs gdb: install it from the Rattle tab.", Tone::Warn);
         return;

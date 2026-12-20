@@ -30,6 +30,19 @@ pub enum Right {
     Rattle,
 }
 
+/// How Run and Debug build the binary: Rattle's three kinds of build.
+#[aio::data]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mode {
+    /// Every proof checked (rattle_binary's default).
+    #[default]
+    Proved,
+    /// No proofs (`proved = False`): the fastest build, no guarantees.
+    Unproved,
+    /// Proved, every optimization (`o3 = True`): the fastest program.
+    Release,
+}
+
 #[aio::cell(persist, coalesce, id = "ide")]
 pub struct Ide {
     /// Project folders, in the order they were added.
@@ -47,6 +60,8 @@ pub struct Ide {
     pub target: Option<String>,
     /// The current project's open folders, relative to it.
     pub expanded: Vec<String>,
+    /// How Run and Debug build.
+    pub mode: Mode,
 }
 
 #[aio::methods]
@@ -107,6 +122,10 @@ impl Ide {
 
     pub fn pick_target(&mut self, label: Option<String>) {
         self.target = label;
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
     }
 
     /// Opens or closes a folder of the file tree.
