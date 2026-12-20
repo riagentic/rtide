@@ -98,7 +98,7 @@ pub fn stamp(rattle: &str) -> (bool, Option<u32>) {
 }
 
 /// Everything the Rattle tab shows. Blocking: run it off the UI thread.
-pub fn probe(home: &str, chosen: Option<&str>) -> Facts {
+pub fn probe(home: &str, chosen: Option<&str>, prebuilt: bool) -> Facts {
     let path = path_env(home);
     let rattle = rattle_home(home, chosen);
     let checkout = is_checkout(&rattle);
@@ -135,6 +135,7 @@ pub fn probe(home: &str, chosen: Option<&str>) -> Facts {
         checkout,
         musl,
         compiler,
+        prebuilt,
     }
 }
 
@@ -376,7 +377,7 @@ mod tests {
 
     #[test]
     fn the_probe_sees_this_machine() {
-        let f = probe(&home(), None);
+        let f = probe(&home(), None, false);
         assert!(f.mem_gib > 0);
         assert!(f.git.is_some(), "the tests run in a git checkout");
     }

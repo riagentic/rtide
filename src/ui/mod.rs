@@ -4,7 +4,7 @@ use crate::doctor::{self, Facts};
 use crate::prelude::*;
 use crate::project::{self, Action, Kind, Target};
 use crate::layout::{self, Edge};
-use crate::{Right, sys};
+use crate::{Compiler, Right, sys};
 use aio::kit::{Button, Field, GlobalKeys, Input, Modal, ToastHost, Tone, Variant, toast, use_interval, use_key_claim};
 use std::time::{Duration, Instant};
 
@@ -111,8 +111,9 @@ pub fn scan() {
     }
     SCANNING.set(true);
     let chosen = untrack(ide).rattle_home.clone();
+    let prebuilt = untrack(ide).compiler == Compiler::Prebuilt;
     spawn_forever(async move {
-        let probed = aio::rt().spawn_blocking(move || sys::probe(&sys::home(), chosen.as_deref())).await;
+        let probed = aio::rt().spawn_blocking(move || sys::probe(&sys::home(), chosen.as_deref(), prebuilt)).await;
         if let Ok(f) = probed {
             FACTS.set(Some(f));
         }

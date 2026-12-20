@@ -4,7 +4,7 @@ use super::{FACTS, JOB, PROJ, SCANNING, act_on, aim, pick_folder, refresh, revea
 use crate::doctor::{self, Check, State};
 use crate::prelude::*;
 use crate::project::{self, Action, Kind, Link};
-use crate::{Mode, Right, sys};
+use crate::{Compiler, Mode, Right, sys};
 use aio::kit::{Alert, Button, EmptyState, Size, Spinner, Tab, Tabs, Tone, Variant, toast};
 
 #[component]
@@ -47,6 +47,7 @@ fn ProjectPanel() -> View {
         })
     });
     let mode = part(|c| &c.mode);
+    let compiler = part(|c| &c.compiler);
     let no_mode = memo(move || {
         let m = mode.get();
         let aimed = target.with(|_| bins.with(|_| aim()));
@@ -81,6 +82,21 @@ fn ProjectPanel() -> View {
                     Alert { "data-t": "toolchainProblem", tone: Tone::Warn, title: rsx! { "Made by an older version" },
                         p { "It lacks the Rust toolchain in MODULE.bazel (Bazel can't find @rules_rust) and maybe proofs/Lib.antt. Repair adds what is missing." }
                         Button { "data-t": "fixToolchain", size: Size::Sm, onclick: |_| fix_toolchain(), "Repair" }
+                    }
+                }
+                div { class: "mode",
+                    span { "Rattle compiler" }
+                    div { class: "switch", role: "radiogroup", "aria-label": "Rattle compiler", "data-t": "compilerSource",
+                        for (c, name) in [(Compiler::Source, "Source"), (Compiler::Prebuilt, "Prebuilt")] {
+                            button { key: "{name}", role: "radio", "aria-checked": compiler.get() == c, "data-t": "compiler{name}",
+                                class: if compiler.get() == c { "on" } else { "" },
+                                title: if c == Compiler::Source { "Build it here from the Rattle source: hours, once" } else { "Download rtide's published build" },
+                                onclick: move |_| {
+                                    _ = act!(set_compiler(c));
+                                    scan();
+                                },
+                                "{name}" }
+                        }
                     }
                 }
                 div { class: "mode",

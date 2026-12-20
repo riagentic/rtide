@@ -44,6 +44,17 @@ pub enum Mode {
     Release,
 }
 
+/// Where Rattle's compiler comes from.
+#[aio::data]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Compiler {
+    /// rtide's published build, downloaded in a minute.
+    #[default]
+    Prebuilt,
+    /// Built here from the Rattle source: hours, once.
+    Source,
+}
+
 #[aio::cell(persist, coalesce, id = "ide")]
 pub struct Ide {
     /// Project folders, in the order they were added.
@@ -63,6 +74,8 @@ pub struct Ide {
     pub expanded: Vec<String>,
     /// How Run and Debug build.
     pub mode: Mode,
+    /// Where Rattle's compiler comes from.
+    pub compiler: Compiler,
     /// Panel sizes the person dragged to (px); 0: the default.
     pub left_px: u32,
     pub right_px: u32,
@@ -131,6 +144,10 @@ impl Ide {
 
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+    }
+
+    pub fn set_compiler(&mut self, compiler: Compiler) {
+        self.compiler = compiler;
     }
 
     /// Keeps the panel sizes a drag ended at.

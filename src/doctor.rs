@@ -2,6 +2,20 @@
 //! turns them into a checklist, each missing piece with its one-click fix.
 
 pub const REPO: &str = "https://github.com/anthropics/rattle.git";
+
+/// The compiler rtide publishes: built from Rattle at `commit`, which it
+/// fits alone. Prebuilt downloads it and checks it against `sha256`.
+pub struct Prebuilt {
+    pub commit: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+}
+
+pub const PREBUILT: Prebuilt = Prebuilt {
+    commit: "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    url: "https://github.com/riagentic/rtide/releases/download/rattle-3237c14/rattle",
+    sha256: "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+};
 const BAZELISK: &str = "https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64";
 
 /// What `sys::probe` found. `None`: not there.
@@ -30,6 +44,8 @@ pub struct Facts {
     pub boot: Option<Boot>,
     /// The last bootstrap's first error, when it ended without a compiler.
     pub failed: Option<String>,
+    /// The compiler comes from rtide's release, not a build (the person's choice).
+    pub prebuilt: bool,
 }
 
 /// What an IDE started from cargo or a terminal hands its children and Rattle's
@@ -132,7 +148,6 @@ fn tool(f: &Facts, id: &'static str, title: &'static str, found: &Option<String>
 
 /// The checklist, in the order to fix it.
 pub fn checks(f: &Facts) -> Vec<Check> {
-    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let home = &f.home;
     let mut out = vec![];
 
@@ -169,7 +184,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         title: "Rust (rustup)",
         state: if f.rustup.is_some() { State::Ok } else { State::Missing },
         detail: f.rustup.clone().unwrap_or_else(|| "not installed".into()),
-        required: true,
+        required: !f.prebuilt,
         fix: f.rustup.is_none().then(|| Fix { label: "Install Rust".into(), script: rustup_script.into(), apt: vec![], after: vec!["curl"] }),
         hint: None,
     });
@@ -214,7 +229,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         title: "Rust musl target",
         state: if f.musl { State::Ok } else { State::Missing },
         detail: if f.musl { "x86_64-unknown-linux-musl".into() } else { "not installed".into() },
-        required: true,
+        required: !f.prebuilt,
         fix: (!f.musl).then(|| Fix {
             label: "Add target".into(),
             script: format!("cd {}/antt && rustup target add x86_64-unknown-linux-musl", q(&f.rattle)),
@@ -228,6 +243,11 @@ pub fn checks(f: &Facts) -> Vec<Check> {
     let (state, detail) = match (&f.compiler, &f.boot) {
         (_, Some(b)) => (State::Busy, format!("building: {} · {}{}", b.stage, b.last, if b.ours { "" } else { " (started outside the IDE: stop it there)" })),
         (Some(c), None) => (State::Ok, c.clone()),
+        (None, None) if f.prebuilt && !fits_prebuilt(f) => (
+            State::Missing,
+            format!("the prebuilt one is for Rattle {}; the source is at {}", &PREBUILT.commit[..7], f.version.as_deref().unwrap_or("no version")),
+        ),
+        (None, None) if f.prebuilt => (State::Missing, format!("not downloaded yet (prebuilt for Rattle {})", &PREBUILT.commit[..7])),
         (None, None) => match &f.failed {
             Some(e) => (State::Missing, format!("last build failed: {e} (log: {log})")),
             None => (State::Missing, "not built yet (takes 4–6 hours, once)".into()),
@@ -239,7 +259,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         state,
         detail,
         required: true,
-        fix: (f.compiler.is_none() && f.boot.is_none()).then(|| Fix {
+        fix: (f.compiler.is_none() && f.boot.is_none()).then(|| if f.prebuilt { prebuilt_fix(f) } else { Fix {
             label: "Build compiler".into(),
             // In the background, outliving the IDE: it takes hours.
             script: format!(
@@ -249,7 +269,7 @@ pub fn checks(f: &Facts) -> Vec<Check> {
             ),
             apt: vec![],
             after: vec!["cpu", "gcc", "git", "rustup", "bazel", "source", "musl"],
-        }),
+        } }),
         hint: None,
     });
 
@@ -259,6 +279,43 @@ pub fn checks(f: &Facts) -> Vec<Check> {
     }
     out.push(gdb);
     out
+}
+
+/// `s` quoted for sh.
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Whether the checkout is the Rattle commit the prebuilt compiler is for.
+pub fn fits_prebuilt(f: &Facts) -> bool {
+    f.version.as_deref().and_then(|v| v.split(' ').next()).is_some_and(|h| h.len() >= 7 && PREBUILT.commit.starts_with(h))
+}
+
+/// Prebuilt's fix: the source moved to the compiler's commit (only with no
+/// local changes), else the compiler downloaded, checked, then put in place.
+fn prebuilt_fix(f: &Facts) -> Fix {
+    let r = q(&f.rattle);
+    let c = PREBUILT.commit;
+    if !fits_prebuilt(f) {
+        return Fix {
+            label: format!("Switch source to {}", &c[..7]),
+            script: format!(
+                "cd {r} && {{ git diff --quiet && git diff --cached --quiet || {{ echo 'The Rattle source has local changes: commit or stash them first.'; exit 1; }}; }} && git fetch --depth 1 origin {c} && git checkout --detach {c}"
+            ),
+            apt: vec![],
+            after: vec!["git", "source"],
+        };
+    }
+    Fix {
+        label: "Download compiler".into(),
+        script: format!(
+            "cd {r}/rattle && mkdir -p build && curl -fL --retry 3 --progress-bar -o build/rattle.part '{url}' && echo '{sha}  build/rattle.part' | sha256sum -c - && chmod +x build/rattle.part && mv build/rattle.part build/rattle",
+            url = PREBUILT.url,
+            sha = PREBUILT.sha256,
+        ),
+        apt: vec![],
+        after: vec!["cpu", "curl", "source"],
+    }
 }
 
 /// Ready to build and run Rattle programs: every required check passes.
@@ -379,6 +436,29 @@ mod tests {
         assert_eq!((comp.state, comp.fix.is_none()), (State::Busy, true));
         assert!(comp.detail.contains("Stage 2"));
         assert!(!ready(&c));
+    }
+
+    #[test]
+    fn prebuilt_downloads_the_checked_compiler_for_its_commit() {
+        let by = |f: &Facts, id: &str| checks(f).into_iter().find(|c| c.id == id).unwrap();
+        let f = Facts { compiler: None, prebuilt: true, rustup: None, musl: false, ..ready_facts() };
+        let c = by(&f, "compiler");
+        let fix = c.fix.unwrap();
+        assert_eq!(fix.label, "Download compiler");
+        assert!(fix.script.contains(PREBUILT.url) && fix.script.contains(&format!("echo '{}  build/rattle.part' | sha256sum -c -", PREBUILT.sha256)));
+        assert!(fix.script.ends_with("&& mv build/rattle.part build/rattle"), "in place only once checked");
+        assert!(!by(&f, "rustup").required && !by(&f, "musl").required, "only a build from source needs them");
+
+        let other = Facts { version: Some("abcdef1 · 2026-12-01".into()), ..f.clone() };
+        let c = by(&other, "compiler");
+        assert!(c.detail.contains("for Rattle 3237c14") && c.detail.contains("abcdef1"));
+        let fix = c.fix.unwrap();
+        assert_eq!(fix.label, "Switch source to 3237c14");
+        assert!(fix.script.contains("git diff --quiet && git diff --cached --quiet ||") && fix.script.ends_with(&format!("git checkout --detach {}", PREBUILT.commit)));
+
+        let source = Facts { prebuilt: false, ..f };
+        assert_eq!(by(&source, "compiler").fix.unwrap().label, "Build compiler");
+        assert!(by(&source, "rustup").required);
     }
 
     #[test]

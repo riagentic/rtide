@@ -1,6 +1,7 @@
 {
   "ide": {
     "fields": {
+      "compiler": "string",
       "current": "null",
       "expanded": [],
       "left": "string",
@@ -26,6 +27,7 @@
       "set_projects_dir",
       "pick_target",
       "set_mode",
+      "set_compiler",
       "set_panels",
       "toggle_dir"
     ],
