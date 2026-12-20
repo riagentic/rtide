@@ -3,17 +3,18 @@
 //! No I/O here: `sys` reads and writes, this decides.
 use crate::Mode;
 
-/// A project's name: a crate name, as `cargo new` takes it.
+/// A project's name, as `cargo new` takes it: `-` allowed, and its crate
+/// (Rattle's crate names are identifiers) has `_` there instead.
 pub fn check_name(name: &str) -> Result<(), String> {
     let ok_start = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_');
-    let ok_rest = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let ok_rest = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     match () {
         _ if name.is_empty() => Err("Give the project a name.".into()),
         _ if name.len() > 64 => Err("Use at most 64 characters.".into()),
         _ if !ok_start || !ok_rest => {
-            Err("Use lowercase letters, digits and _ (like hello_world), starting with a letter.".into())
+            Err("Use lowercase letters, digits, _ and - (like hello-world), starting with a letter.".into())
         }
-        _ if ["test", "main", "core", "std", "alloc", "self", "crate", "super"].contains(&name) => {
+        _ if ["test", "main", "core", "std", "alloc", "self", "crate", "super"].contains(&crate_name(name).as_str()) => {
             Err(format!("\"{name}\" is reserved; pick another name."))
         }
         _ => Ok(()),
@@ -66,7 +67,13 @@ pub fn add_toolchain(module: &str, rattle_module: Option<&str>) -> Option<String
     (!module.contains("bazel_dep(name = \"rules_rust\"")).then(|| format!("{}\n{}", module.trim_end(), toolchain(rattle_module)))
 }
 
+/// The crate (and Bazel target) of project `name`: `my-app` → `my_app`, as Cargo does.
+pub fn crate_name(name: &str) -> String {
+    name.replace('-', "_")
+}
+
 pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_module: Option<&str>) -> Vec<(&'static str, String)> {
+    let krate = crate_name(name);
     vec![
         ("MODULE.bazel", format!("\"\"\"{name}: a Rattle program.\"\"\"\n\nmodule(name = \"{name}\")\n\nbazel_dep(name = \"rattle\")\n{}", toolchain(rattle_module))),
         (".bazelversion", format!("{bazel_version}\n")),
@@ -79,8 +86,8 @@ pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_modul
         (
             "BUILD.bazel",
             format!(
-                "load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_test\")\n\nrattle_binary(\n    name = \"{name}\",\n    deps = [\"@rattle//library/std\"],\n)\n\nrattle_test(\n    name = \"tests\",\n    size = \"small\",\n    crate = \":{name}\",\n)\n{}",
-                mode_rules(name)
+                "load(\"@rattle//bazel:rules.bzl\", \"rattle_binary\", \"rattle_test\")\n\nrattle_binary(\n    name = \"{krate}\",\n    deps = [\"@rattle//library/std\"],\n)\n\nrattle_test(\n    name = \"tests\",\n    size = \"small\",\n    crate = \":{krate}\",\n)\n{}",
+                mode_rules(&krate)
             ),
         ),
         (
@@ -94,7 +101,7 @@ pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_modul
         (
             "README.md",
             format!(
-                "# {name}\n\nA [Rattle](https://github.com/anthropics/rattle) program.\n\n```sh\nbazel run //:{name}    # prove, build and run it\nbazel test //...        # run its tests\n```\n"
+                "# {name}\n\nA [Rattle](https://github.com/anthropics/rattle) program.\n\n```sh\nbazel run //:{krate}    # prove, build and run it\nbazel test //...        # run its tests\n```\n"
             ),
         ),
     ]
@@ -302,7 +309,13 @@ mod tests {
     fn names_are_crate_names() {
         assert!(check_name("hello_world").is_ok());
         assert!(check_name("app2").is_ok());
-        for bad in ["", "Hello", "2fast", "my-app", "a b", "test"] {
+        assert!(check_name("my-app").is_ok(), "as cargo new");
+        assert_eq!(crate_name("my-app"), "my_app");
+        let files = template("my-app", "/r", "9.3.1", None);
+        let get = |p: &str| files.iter().find(|(f, _)| *f == p).map(|(_, t)| t.as_str()).unwrap();
+        assert!(get("BUILD.bazel").contains("name = \"my_app\"") && get("BUILD.bazel").contains("crate = \":my_app\"") && !get("BUILD.bazel").contains("my-app"));
+        assert!(get("BUILD.bazel").contains("name = \"my_app_unproved\"") && get("README.md").contains("bazel run //:my_app "));
+        for bad in ["", "Hello", "2fast", "-app", "a b", "test", "my app"] {
             assert!(check_name(bad).is_err(), "{bad:?} should be refused");
         }
     }
