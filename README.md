@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="" width="96" align="right">
+
 # rtide
 
 A small desktop IDE for [Rattle](https://github.com/anthropics/rattle), built with

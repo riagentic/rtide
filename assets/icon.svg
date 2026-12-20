@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>rtide</title>
+  <defs>
+    <clipPath id="tile"><rect width="512" height="512" rx="112"/></clipPath>
+    <linearGradient id="sea" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#16206a"/>
+      <stop offset="0.55" stop-color="#0c5b92"/>
+      <stop offset="1" stop-color="#12b8a8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.3" cy="0.15" r="0.75">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="foam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c4f4ff"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe07a"/>
+      <stop offset="1" stop-color="#f39a1c"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="url(#sea)"/>
+    <rect width="512" height="512" fill="url(#glow)"/>
+    <!-- The swell behind, edge to edge -->
+    <path d="M-10 404 C90 356 180 364 262 394 C344 424 430 420 522 372 L522 522 L-10 522 Z" fill="#8ae6ea" fill-opacity=".3"/>
+    <!-- The tide: a wave rising from the left and curling over -->
+    <path d="M-10 452
+             C80 446 142 392 162 318
+             C184 236 244 168 322 160
+             C398 152 448 204 442 266
+             C437 310 402 338 364 330
+             C330 323 316 292 332 268
+             C343 251 367 252 375 268
+             C352 256 331 274 339 296
+             C349 322 386 322 406 299
+             C430 270 420 216 374 198
+             C318 176 264 218 246 286
+             C226 380 170 470 84 530
+             L-10 530 Z" fill="url(#foam)"/>
+  </g>
+  <!-- The rattle, riding the crest -->
+  <g transform="translate(286 150) rotate(-24)">
+    <rect x="-40" y="-26" width="80" height="44" rx="22" fill="url(#gold)"/>
+    <rect x="-32" y="-66" width="64" height="38" rx="19" fill="url(#gold)"/>
+    <rect x="-23" y="-100" width="46" height="32" rx="16" fill="url(#gold)"/>
+    <path d="M-28 -4 H28 M-20 -47 H20 M-12 -84 H12" stroke="#a85a08" stroke-width="5" stroke-linecap="round" opacity=".5"/>
+  </g>
+</svg>
