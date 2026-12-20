@@ -48,11 +48,23 @@ pub struct Facts {
     pub prebuilt: bool,
 }
 
-/// What an IDE started from cargo or a terminal hands its children and Rattle's
-/// builds must not see: a Rust toolchain choice overrides antt's
+/// What an IDE started from cargo, a terminal or a git hook hands its children
+/// and its jobs must not see: a Rust toolchain choice overrides antt's
 /// rust-toolchain.toml (and the bootstrap then fails at stage 2), cargo's
-/// variables and library path point at another project.
-pub const FOREIGN_ENV: [&str; 4] = ["RUSTUP_TOOLCHAIN", "RUSTUP_TOOLCHAIN_SOURCE", "CARGO", "LD_LIBRARY_PATH"];
+/// variables and library path point at another project, and git's aim git at
+/// the repository the IDE was started in (`git init` there made it bare).
+pub const FOREIGN_ENV: [&str; 10] = [
+    "RUSTUP_TOOLCHAIN",
+    "RUSTUP_TOOLCHAIN_SOURCE",
+    "CARGO",
+    "LD_LIBRARY_PATH",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+];
 
 /// `script` as a fix runs it: without the foreign environment.
 pub fn shell(script: &str) -> String {
@@ -385,17 +397,18 @@ mod tests {
     #[test]
     fn fixes_run_without_a_foreign_toolchain() {
         let s = shell("rustup target add x");
-        assert!(s.starts_with("unset RUSTUP_TOOLCHAIN RUSTUP_TOOLCHAIN_SOURCE CARGO LD_LIBRARY_PATH $(env | sed -n "));
+        assert!(s.starts_with("unset RUSTUP_TOOLCHAIN RUSTUP_TOOLCHAIN_SOURCE CARGO LD_LIBRARY_PATH GIT_DIR GIT_WORK_TREE "));
         assert!(s.ends_with("\nrustup target add x"));
         let out = std::process::Command::new("sh")
             .args(["-c", &shell("env")])
             .env("RUSTUP_TOOLCHAIN", "stable")
+            .env("GIT_DIR", "/elsewhere/.git")
             .env("CARGO_PKG_NAME", "other")
             .env("KEEP", "1")
             .output()
             .unwrap();
         let env = String::from_utf8(out.stdout).unwrap();
-        assert!(!env.contains("RUSTUP_TOOLCHAIN=") && !env.contains("CARGO_PKG_NAME=") && env.contains("KEEP=1"));
+        assert!(!env.contains("RUSTUP_TOOLCHAIN=") && !env.contains("GIT_DIR=") && !env.contains("CARGO_PKG_NAME=") && env.contains("KEEP=1"));
     }
 
     #[test]

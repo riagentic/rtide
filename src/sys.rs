@@ -281,7 +281,11 @@ pub fn create_project(parent: &str, name: &str, rattle: &str) -> Result<String, 
         std::fs::create_dir_all(p.parent().unwrap_or(&dir)).map_err(|e| e.to_string())?;
         std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    _ = Command::new("git").args(["init", "-q"]).current_dir(&dir).status();
+    let mut init = Command::new("git");
+    for k in crate::doctor::FOREIGN_ENV {
+        init.env_remove(k);
+    }
+    _ = init.args(["init", "-q"]).current_dir(&dir).status();
     Ok(dir.to_string_lossy().into_owned())
 }
 
@@ -294,14 +298,20 @@ pub enum Msg {
 
 /// Starts `program` in `cwd`, its output as messages; the handle aborts it
 /// (the program's whole tree dies with it).
+/// A job as `env` runs it: without the foreign environment (`doctor::FOREIGN_ENV`),
+/// and below the window's priority, so a build on every core leaves it
+/// responsive (Bazel's server, started by this client, inherits both).
+fn job_args(program: &str, args: &[String]) -> Vec<String> {
+    let unset = crate::doctor::FOREIGN_ENV.iter().flat_map(|k| ["-u".to_string(), k.to_string()]);
+    unset.chain(["nice", "-n", "10", program].map(String::from)).chain(args.iter().cloned()).collect()
+}
+
 pub fn spawn_job(program: String, args: Vec<String>, cwd: String, path: String) -> (tokio::sync::mpsc::UnboundedReceiver<Msg>, tokio::task::AbortHandle) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let task = aio::rt().spawn(async move {
         let lines = tx.clone();
-        // Below the window's priority: a build on every core leaves it responsive
-        // (Bazel's server, started by this client, inherits it).
-        let ran = aio::process::Command::new("nice")
-            .args(["-n", "10", program.as_str()].into_iter().map(String::from).chain(args.iter().cloned()))
+        let ran = aio::process::Command::new("env")
+            .args(job_args(&program, &args))
             .cwd(&cwd)
             .env("PATH", &path)
             .on_line(move |l, s| _ = lines.send(Msg::Line(l.to_string(), matches!(s, aio::process::Stream::Stderr))))
@@ -320,6 +330,15 @@ pub fn spawn_job(program: String, args: Vec<String>, cwd: String, path: String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jobs_and_git_never_see_the_repository_the_ide_started_in() {
+        let a = job_args("bazel", &["run".into(), "//:x".into()]);
+        assert!(a.windows(2).any(|w| w == ["-u", "GIT_DIR"]) && a.windows(2).any(|w| w == ["-u", "GIT_WORK_TREE"]));
+        assert!(a.ends_with(&["nice".into(), "-n".into(), "10".into(), "bazel".into(), "run".into(), "//:x".into()]));
+        let out = Command::new("env").args(job_args("sh", &["-c".into(), "echo ${GIT_DIR:-none}".into()])).env("GIT_DIR", "/elsewhere/.git").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "none");
+    }
 
     #[test]
     fn stop_ends_only_the_build_the_ide_started() {
