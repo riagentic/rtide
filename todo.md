@@ -1,5 +1,3 @@
 # todo
 
-- [ ] Ship the Rattle compiler with the app (no 4–6 h build) | asked 2026-12-20 | state: not started | waits for: your choice: embed vs download
-- [ ] Rename the app (rattle-ide or another name) | asked 2026-12-20 | state: not started | waits for: your pick of the name
-- [ ] Draggable widths for left and right panels, draggable height for the output | asked 2026-12-20 | state: not started | waits for: nothing
+- [ ] Rename to rtide; make it a public repo (Apache-2.0) with its source, the published app and the locally built Rattle compiler as a release; Project page switch "Rattle compiler: Source | Prebuilt" (Prebuilt uses the published one) | asked 2026-12-20 | state: not started (after the panels) | waits for: nothing

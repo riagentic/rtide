@@ -4,12 +4,15 @@
       "current": "null",
       "expanded": [],
       "left": "string",
+      "left_px": "number",
       "mode": "string",
       "open": "null",
+      "output_px": "number",
       "projects": [],
       "projects_dir": "null",
       "rattle_home": "null",
       "right": "string",
+      "right_px": "number",
       "target": "null"
     },
     "methods": [
@@ -23,6 +26,7 @@
       "set_projects_dir",
       "pick_target",
       "set_mode",
+      "set_panels",
       "toggle_dir"
     ],
     "retired": [],

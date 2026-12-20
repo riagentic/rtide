@@ -70,6 +70,10 @@ fn Output() -> View {
     });
     let running = memo(|| JOB.with(|j| j.running));
     rsx! {
+        if !collapsed.get() {
+            div { class: "drag row", "data-t": "dragOutput", "aria-hidden": "true",
+                onpointerdown: move |e| super::start_drag(crate::layout::Edge::Output, e.client_coordinates().y) }
+        }
         section { class: if collapsed.get() { "output collapsed" } else { "output" },
             header { class: "tabbar",
                 button { class: "icon-btn", "aria-label": "Show or hide the output", onclick: move |_| collapsed.set(!collapsed.get()),

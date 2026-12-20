@@ -3,6 +3,7 @@
 use crate::doctor::{self, Facts};
 use crate::prelude::*;
 use crate::project::{self, Action, Kind, Target};
+use crate::layout::{self, Edge};
 use crate::{Right, sys};
 use aio::kit::{Button, Field, GlobalKeys, Input, Modal, ToastHost, Tone, Variant, toast, use_interval, use_key_claim};
 use std::time::{Duration, Instant};
@@ -58,6 +59,45 @@ pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
 pub static SCANNING: Global<bool> = Global::new(|| false);
 pub static PROJ: Global<Proj> = Global::new(Proj::default);
 pub static NEW_PROJECT: Global<bool> = Global::new(|| false);
+/// A panel drag in progress: the edge, where the pointer started, and the
+/// sizes then; and the sizes it has reached, shown live, kept at its end.
+pub static DRAG: Global<Option<(Edge, f64, [u32; 3])>> = Global::new(|| None);
+pub static LIVE: Global<Option<[u32; 3]>> = Global::new(|| None);
+
+/// The panel sizes: a drag's live ones, else the kept ones.
+pub fn panels() -> [u32; 3] {
+    LIVE.get().unwrap_or_else(|| {
+        let c = ide();
+        [layout::size(c.left_px, Edge::Left), layout::size(c.right_px, Edge::Right), layout::size(c.output_px, Edge::Output)]
+    })
+}
+
+/// A handle's pointerdown: starts its drag.
+pub fn start_drag(edge: Edge, at: f64) {
+    DRAG.set(Some((edge, at, untrack(panels))));
+}
+
+fn drag_to(e: &PointerEvent) {
+    let Some((edge, from, start)) = DRAG.get_untracked() else { return };
+    if !e.held_buttons().contains(MouseButton::Primary) {
+        return end_drag();
+    }
+    let p = e.client_coordinates();
+    let now = if edge == Edge::Output { p.y } else { p.x };
+    let mut s = start;
+    s[edge as usize] = layout::dragged(edge, start[edge as usize], from, now);
+    LIVE.set(Some(s));
+}
+
+fn end_drag() {
+    if DRAG.get_untracked().is_some() {
+        DRAG.set(None);
+        if let Some([l, r, o]) = LIVE.get_untracked() {
+            _ = act!(set_panels(l, r, o));
+        }
+        LIVE.set(None);
+    }
+}
 
 /// The checkout in use: as probed, else as configured.
 pub fn rattle_home() -> String {
@@ -305,8 +345,18 @@ fn Shell() -> View {
     use_key_claim("mod+n", |_| NEW_PROJECT.set(true));
     rsx! {
         ToastHost {}
-        div { class: "ide",
+        div { class: match DRAG.get() { Some((Edge::Output, ..)) => "ide dragging rows", Some(_) => "ide dragging", None => "ide" },
+            style: {
+                let [l, r, o] = panels();
+                format!("--left: {l}px; --right: {r}px; --out: {o}px")
+            },
+            onpointermove: move |e| drag_to(&e),
+            onpointerup: move |_| end_drag(),
             left::Sidebar {}
+            div { class: "drag col", "data-t": "dragLeft", style: "left: calc(var(--left) - 3px)", "aria-hidden": "true",
+                onpointerdown: move |e| start_drag(Edge::Left, e.client_coordinates().x) }
+            div { class: "drag col", "data-t": "dragRight", style: "right: calc(var(--right) - 3px)", "aria-hidden": "true",
+                onpointerdown: move |e| start_drag(Edge::Right, e.client_coordinates().x) }
             center::Center {}
             right::Inspector {}
             StatusBar {}

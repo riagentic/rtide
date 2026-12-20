@@ -8,6 +8,7 @@
 
 pub mod doctor;
 pub mod highlight;
+pub mod layout;
 pub mod project;
 pub mod sys;
 mod ui;
@@ -62,6 +63,10 @@ pub struct Ide {
     pub expanded: Vec<String>,
     /// How Run and Debug build.
     pub mode: Mode,
+    /// Panel sizes the person dragged to (px); 0: the default.
+    pub left_px: u32,
+    pub right_px: u32,
+    pub output_px: u32,
 }
 
 #[aio::methods]
@@ -126,6 +131,11 @@ impl Ide {
 
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+    }
+
+    /// Keeps the panel sizes a drag ended at.
+    pub fn set_panels(&mut self, left: u32, right: u32, output: u32) {
+        (self.left_px, self.right_px, self.output_px) = (left, right, output);
     }
 
     /// Opens or closes a folder of the file tree.

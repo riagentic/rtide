@@ -29,7 +29,15 @@ code { font-family: var(--mono); font-size: 12px; }
 .row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 
 /* Three columns over a status bar. */
-.ide { display: grid; grid-template: "left center right" 1fr "status status status" 24px / 250px minmax(0, 1fr) 300px; height: 100vh; }
+.ide { display: grid; grid-template: "left center right" 1fr "status status status" 24px / var(--left, 250px) minmax(0, 1fr) var(--right, 300px); height: 100vh; position: relative; }
+/* Drag handles: thin, invisible until hovered or held. */
+.drag { position: absolute; z-index: 5; }
+.drag:hover, .ide.dragging .drag { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.drag.col { top: 0; bottom: 24px; width: 6px; cursor: col-resize; }
+.drag.row { position: relative; height: 5px; margin-bottom: -5px; flex: none; cursor: row-resize; }
+.ide.dragging { cursor: col-resize; }
+.ide.dragging.rows { cursor: row-resize; }
+.ide.dragging .center, .ide.dragging .side { pointer-events: none; }
 .side { background: var(--side); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .side.left { grid-area: left; border-right: 1px solid var(--line); }
 .side.right { grid-area: right; border-left: 1px solid var(--line); }
@@ -97,7 +105,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .lt { color: var(--lt); }
 
 /* The output panel. */
-.output { height: 230px; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.output { height: var(--out, 230px); flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 .output.collapsed { height: 34px; }
 .output .tabbar { border-bottom: 1px solid var(--line); }
 .output .state { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
