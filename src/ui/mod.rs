@@ -34,6 +34,9 @@ pub struct Job {
     pub running: bool,
     /// Its lines, with whether each came on stderr.
     pub lines: Vec<(String, bool)>,
+    /// Lines dropped from the front (past MAX_LINES): a line's key is its
+    /// number since the start, so a trim redraws none of the rest.
+    pub dropped: usize,
     /// How it ended, and whether well.
     pub outcome: Option<(String, bool)>,
     pub secs: f64,
@@ -173,13 +176,15 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
     save();
     let start = Instant::now();
     let shown = format!("$ {program} {}", args.iter().map(|a| if a.contains(' ') || a.contains('\n') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" "));
-    JOB.set(Job { label, running: true, lines: vec![(shown, false)], outcome: None, secs: 0.0 });
+    JOB.set(Job { label, running: true, lines: vec![(shown, false)], ..Job::default() });
     let (mut rx, abort) = sys::spawn_job(program.into(), args, cwd, sys::path_env(&sys::home()));
     STOP.update(|s| *s = Some(abort));
     spawn_forever(async move {
         let mut ended = None;
         while let Some(first) = rx.recv().await {
-            // What came meanwhile, in one redraw.
+            // At most ten redraws a second, however fast the job prints: the
+            // window stays free for the person.
+            tokio::time::sleep(Duration::from_millis(100)).await;
             let mut batch = vec![first];
             while let Ok(m) = rx.try_recv() {
                 batch.push(m);
@@ -193,6 +198,7 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
                 }
                 let over = j.lines.len().saturating_sub(MAX_LINES);
                 j.lines.drain(..over);
+                j.dropped += over;
                 j.secs = start.elapsed().as_secs_f64();
             });
         }

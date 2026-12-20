@@ -61,6 +61,7 @@ fn Editor() -> View {
 fn Output() -> View {
     let collapsed = signal(|| false);
     let lines = memo(|| JOB.with(|j| j.lines.clone()));
+    let dropped = memo(|| JOB.with(|j| j.dropped));
     let head = memo(|| {
         JOB.with(|j| match (&j.outcome, j.running) {
             (_, true) => ("run", format!("{} — running {:.0}s", j.label, j.secs)),
@@ -90,7 +91,7 @@ fn Output() -> View {
             if !collapsed.get() {
                 div { class: "log", "data-t": "log", role: "log",
                     for (i, (l, err)) in lines.get().into_iter().enumerate() {
-                        LogLine { key: "{i}", text: l, err, last: i + 1 == lines.with(Vec::len) }
+                        LogLine { key: "{dropped.get() + i}", text: l, err, last: i + 1 == lines.with(Vec::len) }
                     }
                 }
             }

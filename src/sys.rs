@@ -283,8 +283,10 @@ pub fn spawn_job(program: String, args: Vec<String>, cwd: String, path: String) 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let task = aio::rt().spawn(async move {
         let lines = tx.clone();
-        let ran = aio::process::Command::new(&program)
-            .args(&args)
+        // Below the window's priority: a build on every core leaves it responsive
+        // (Bazel's server, started by this client, inherits it).
+        let ran = aio::process::Command::new("nice")
+            .args(["-n", "10", program.as_str()].into_iter().map(String::from).chain(args.iter().cloned()))
             .cwd(&cwd)
             .env("PATH", &path)
             .on_line(move |l, s| _ = lines.send(Msg::Line(l.to_string(), matches!(s, aio::process::Stream::Stderr))))
