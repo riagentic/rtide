@@ -33,6 +33,16 @@ const ANTT_KW: &[&str] = &[
 const BAZEL_KW: &[&str] =
     &["def", "load", "return", "if", "elif", "else", "for", "in", "and", "or", "not", "None", "True", "False", "pass"];
 
+/// A language's keywords (completion offers them).
+pub fn keywords(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::Rattle => RATTLE_KW,
+        Lang::Antt => ANTT_KW,
+        Lang::Bazel => BAZEL_KW,
+        Lang::Plain => &[],
+    }
+}
+
 /// Each line's runs. Block comments carry over line ends.
 pub fn spans(text: &str, lang: Lang) -> Vec<Vec<(String, String)>> {
     if lang == Lang::Plain {

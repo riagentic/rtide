@@ -128,7 +128,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .actions .wide { grid-column: 1 / -1; }
 .actions .aio-btn { justify-content: center; }
 .mode { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.mode select { flex: 1; font: inherit; }
+.mode select { flex: 1; min-width: 0; font: inherit; }
 .mode > span { flex: 1; }
 .switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--hover); }
 .switch button { border: 0; background: transparent; color: var(--soft); font: inherit; padding: 3px 10px; border-radius: 5px; cursor: pointer; }
@@ -174,3 +174,13 @@ code { font-family: var(--mono); font-size: 12px; }
 /* Quiet buttons, as macOS draws secondary ones. */
 .aio-btn--ghost { border: 1px solid var(--line); background: var(--bg); font-weight: 500; }
 .aio-btn--ghost:hover:not(:disabled) { background: var(--hover); }
+
+/* Completion list at the caret, the find bar and the lines it found. */
+.complete { position: fixed; z-index: 20; margin: 0; padding: 3px; list-style: none; min-width: 160px; max-width: 360px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 6px 20px rgba(0,0,0,.18);
+  font: 12.5px/1.5 var(--mono); }
+.complete li { padding: 1px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.complete li.on { background: var(--sel); }
+.findbar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+.findbar input { flex: 1; min-width: 0; font: inherit; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--ink); }
+.editor .aio-code__line.found { background: color-mix(in srgb, var(--warn) 14%, transparent); }

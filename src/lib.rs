@@ -7,6 +7,7 @@
 //! machine's probe, the editor's text) lives in `ui`'s globals.
 
 pub mod doctor;
+pub mod edit;
 pub mod highlight;
 pub mod layout;
 pub mod project;
