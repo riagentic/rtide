@@ -62,6 +62,7 @@ pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
 pub static SCANNING: Global<bool> = Global::new(|| false);
 pub static PROJ: Global<Proj> = Global::new(Proj::default);
 pub static NEW_PROJECT: Global<bool> = Global::new(|| false);
+pub static ABOUT: Global<bool> = Global::new(|| false);
 /// A panel drag in progress: the edge, where the pointer started, and the
 /// sizes then; and the sizes it has reached, shown live, kept at its end.
 pub static DRAG: Global<Option<(Edge, f64, [u32; 3])>> = Global::new(|| None);
@@ -350,6 +351,7 @@ fn Shell() -> View {
     use_key_claim("mod+s", |_| _ = save());
     use_key_claim("F5", |_| act_on(Action::Run));
     use_key_claim("mod+n", |_| NEW_PROJECT.set(true));
+    use_key_claim("F1", |_| ABOUT.set(true));
     rsx! {
         ToastHost {}
         div { class: match DRAG.get() { Some((Edge::Output, ..)) => "ide dragging rows", Some(_) => "ide dragging", None => "ide" },
@@ -369,6 +371,30 @@ fn Shell() -> View {
             StatusBar {}
         }
         NewProject {}
+        About {}
+    }
+}
+
+/// F1: what rtide is, whose, under which license, and where it lives.
+#[component]
+fn About() -> View {
+    let close = || ABOUT.set(false);
+    rsx! {
+        Modal { open: ABOUT.get(), title: rsx! { "rtide" }, onclose: move |_| close(),
+            footer: rsx! { Button { "data-t": "closeAbout", variant: Variant::Primary, onclick: move |_| close(), "Close" } },
+            div { class: "about", "data-t": "about",
+                p { class: "lead", "Rattle IDE · version ", strong { "data-t": "aboutVersion", {aio::app_version!()} } }
+                p { "© 2026 riagentic · Apache License 2.0" }
+                p { a { href: "https://github.com/riagentic/rtide", "github.com/riagentic/rtide" } }
+                p { class: "muted small",
+                    "An independent project, not made or endorsed by Anthropic. "
+                    a { href: "https://github.com/anthropics/rattle", "Rattle" }
+                    " and AnTT are Anthropic's, under Apache-2.0. Built with "
+                    a { href: "https://github.com/riagentic/aio-rs", "aio-rs" } "."
+                }
+                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · Ctrl+F find · Ctrl+/ comment · Ctrl+Space complete · F1 this" }
+            }
+        }
     }
 }
 
@@ -401,7 +427,7 @@ fn StatusBar() -> View {
                 span { class: "dot" } "{state.get().1}"
             }
             span { "data-t": "jobStatus", class: "job", "{job}" }
-            span { class: "keys", "⌘S save · F5 run · ⌘N new project" }
+            span { class: "keys", "⌘S save · F5 run · ⌘N new project · F1 about" }
         }
     }
 }
