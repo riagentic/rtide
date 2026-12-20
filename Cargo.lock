@@ -1019,7 +1019,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rt-aio"
+name = "rtide"
 version = "0.1.0"
 dependencies = [
  "aio-rs",
@@ -1028,12 +1028,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rt-aio-app"
+name = "rtide-app"
 version = "0.1.0"
 dependencies = [
  "aio-rs",
  "aio-rs-shell",
- "rt-aio",
+ "rtide",
 ]
 
 [[package]]

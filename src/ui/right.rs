@@ -78,7 +78,7 @@ fn ProjectPanel() -> View {
                     _ => rsx! {},
                 }}
                 if repair.get() {
-                    Alert { "data-t": "toolchainProblem", tone: Tone::Warn, title: rsx! { "Made by an older rt-aio" },
+                    Alert { "data-t": "toolchainProblem", tone: Tone::Warn, title: rsx! { "Made by an older version" },
                         p { "It lacks the Rust toolchain in MODULE.bazel (Bazel can't find @rules_rust) and maybe proofs/Lib.antt. Repair adds what is missing." }
                         Button { "data-t": "fixToolchain", size: Size::Sm, onclick: |_| fix_toolchain(), "Repair" }
                     }
@@ -170,7 +170,7 @@ fn add_modes(label: String) {
     }
 }
 
-/// Brings a project from an older rt-aio up to the template: the Rust
+/// Brings a project from an older version up to the template: the Rust
 /// toolchain in MODULE.bazel, and proofs/Lib.antt if it has none.
 fn fix_toolchain() {
     let (root, module) = PROJ.with_untracked(|p| (p.root.clone(), p.module.clone()));
@@ -215,7 +215,7 @@ fn RattlePanel() -> View {
     let todo = memo(move || checks.with(|c| c.iter().filter(|c| c.required && c.state != State::Ok).count()));
     let all = memo(move || checks.with(|c| doctor::fix_all(c)));
     let summary = memo(move || match (todo.get(), facts.with(|f| f.as_ref().and_then(|f| f.boot.clone()))) {
-        (_, Some(b)) => ("busy", "◌", "Building Rattle's compiler".to_string(), format!("{}. It takes a few hours, once, and goes on if you close rt-aio.", b.stage)),
+        (_, Some(b)) => ("busy", "◌", "Building Rattle's compiler".to_string(), format!("{}. It takes a few hours, once, and goes on if you close rtide.", b.stage)),
         (0, None) => ("ok", "✓", "Ready for Rattle".into(), "Create a project and press Run.".into()),
         (n, None) => ("warn", "!", format!("{n} to set up"), "Each missing piece installs with one click, or all at once.".into()),
     });

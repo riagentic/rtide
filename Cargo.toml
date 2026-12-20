@@ -13,7 +13,7 @@ aio = { package = "aio-rs", version = "0.8.1", features = ["kit"] }
 aio-shell = { package = "aio-rs-shell", version = "0.8.1", default-features = false }
 
 [package]
-name = "rt-aio"
+name = "rtide"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true

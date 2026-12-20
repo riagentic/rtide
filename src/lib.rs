@@ -1,4 +1,4 @@
-//! rt-aio: a small IDE for Rattle. Left: projects and files. Middle: the
+//! rtide: a small IDE for Rattle. Left: projects and files. Middle: the
 //! editor and the output. Right: the project's actions and Rattle's
 //! readiness, each missing piece one click away.
 //!

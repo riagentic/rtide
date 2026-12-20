@@ -335,7 +335,7 @@ mod tests {
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("rt-aio-test-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rtide-test-{tag}-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

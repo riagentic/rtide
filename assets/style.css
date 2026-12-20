@@ -1,4 +1,4 @@
-/* rt-aio: a calm, macOS-like IDE. Light and dark follow the system. */
+/* rtide: a calm, macOS-like IDE. Light and dark follow the system. */
 :root {
   --bg: #ffffff; --side: #f5f5f7; --bar: #ececee; --ink: #1d1d1f; --soft: #5c5c61; --line: rgba(0,0,0,.1);
   --hover: rgba(0,0,0,.05); --sel: rgba(0,122,255,.14); --accent: #0058b8; --ok: #1e7e34; --warn: #9a5800; --bad: #c4001a;

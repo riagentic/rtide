@@ -1,17 +1,17 @@
-# The launcher alone: the app is the `rt-aio` library, so `ax dev` can
+# The launcher alone: the app is the `rtide` library, so `ax dev` can
 # hot-patch all of it (a patch recompiles library packages, not a binary's own).
 [package]
-name = "rt-aio-app"
+name = "rtide-app"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "rt-aio"
+name = "rtide"
 path = "src/main.rs"
 
 [dependencies]
-app = { package = "rt-aio", path = ".." }
+app = { package = "rtide", path = ".." }
 aio.workspace = true
 # No updater until aio.toml has an `[updates] url`: then ax's builds turn
 # on aio-rs-shell's `updates` themselves.

@@ -1,4 +1,4 @@
-# rt-aio
+# rtide
 
 A small desktop IDE for [Rattle](https://github.com/anthropics/rattle), built with
 [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a project, press Run.
@@ -28,9 +28,9 @@ Rattle's compiler builds from source once (4–6 hours, 32 GiB). The Rattle tab 
 background, shows its stage, and the build goes on if the IDE closes.
 
 ```sh
-ax dev rt-aio      # run it; edits hot-patch in
-ax test rt-aio     # its tests
-ax build rt-aio    # an installable app for this OS
+ax dev rtide      # run it; edits hot-patch in
+ax test rtide     # its tests
+ax build rtide    # an installable app for this OS
 ```
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the

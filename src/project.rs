@@ -72,7 +72,7 @@ pub fn template(name: &str, rattle_home: &str, bazel_version: &str, rattle_modul
         (".bazelversion", format!("{bazel_version}\n")),
         (
             ".bazelrc",
-            "build --@rules_rust//rust/toolchain/channel=nightly\nbuild --incompatible_strict_action_env\nbuild --sandbox_default_allow_network=false\ntest --test_output=errors\n# Where Rattle is on this machine (rt-aio writes it; git ignores it).\ntry-import %workspace%/user.bazelrc\n".into(),
+            "build --@rules_rust//rust/toolchain/channel=nightly\nbuild --incompatible_strict_action_env\nbuild --sandbox_default_allow_network=false\ntest --test_output=errors\n# Where Rattle is on this machine (rtide writes it; git ignores it).\ntry-import %workspace%/user.bazelrc\n".into(),
         ),
         ("user.bazelrc", user_bazelrc(rattle_home)),
         (".gitignore", "/bazel-*\n/MODULE.bazel.lock\n/user.bazelrc\n".into()),
