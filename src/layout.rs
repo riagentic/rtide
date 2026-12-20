@@ -1,4 +1,5 @@
-//! Panel sizes, as plain math: a drag's new size from where it started.
+//! The window's look as plain functions: panel sizes (a drag's new size
+//! from where it started) and the kit's colors keyed to the chosen theme.
 
 /// What a handle resizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,9 +30,38 @@ pub fn dragged(edge: Edge, start: u32, from: f64, now: f64) -> u32 {
     v.clamp(lo, hi).round() as u32
 }
 
+/// aio's color tokens (`tokens`: its light `:root` block, then its
+/// `prefers-color-scheme: dark` one) keyed to the page's `data-theme`
+/// instead of the system's scheme. Outside aio's layer, so they win, and
+/// the kit's own widgets follow the theme the person chose.
+pub fn theme_tokens(tokens: &str) -> String {
+    let block = |from: usize| {
+        let open = tokens[from..].find(":root{").map(|i| from + i + ":root{".len())?;
+        let close = tokens[open..].find('}').map(|i| open + i)?;
+        Some(tokens[open..close].trim().to_string())
+    };
+    let dark_at = tokens.find("prefers-color-scheme: dark").or_else(|| tokens.find("prefers-color-scheme:dark"));
+    match (block(0), dark_at.and_then(block)) {
+        (Some(light), Some(dark)) => format!(":root[data-theme=\"light\"]{{{light}}}\n:root[data-theme=\"dark\"]{{{dark}}}\n"),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kits_colors_follow_the_chosen_theme() {
+        let t = "@layer aio {\n:root{\n  --aio-bg:#fff;\n  --aio-text:#111;\n}\n@media (prefers-color-scheme: dark){:root{\n  --aio-bg:#111;\n  --aio-text:#eee;\n}}\n}";
+        assert_eq!(
+            theme_tokens(t),
+            ":root[data-theme=\"light\"]{--aio-bg:#fff;\n  --aio-text:#111;}\n:root[data-theme=\"dark\"]{--aio-bg:#111;\n  --aio-text:#eee;}\n"
+        );
+        assert_eq!(theme_tokens(":root{--a:1}"), "", "no dark block: nothing to key");
+        let real = theme_tokens(&aio::kit::theme::tokens_css(aio::kit::theme::hue("rtide"), false));
+        assert!(real.contains(":root[data-theme=\"dark\"]{--aio-") && real.contains("--aio-surface:"), "{real}");
+    }
 
     #[test]
     fn a_drag_follows_the_pointer_within_bounds() {

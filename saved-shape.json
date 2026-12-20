@@ -14,7 +14,8 @@
       "rattle_home": "null",
       "right": "string",
       "right_px": "number",
-      "target": "null"
+      "target": "null",
+      "theme": "string"
     },
     "methods": [
       "add_project",
@@ -27,6 +28,7 @@
       "set_projects_dir",
       "pick_target",
       "set_mode",
+      "set_theme",
       "set_compiler",
       "set_panels",
       "toggle_dir"

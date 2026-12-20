@@ -4,7 +4,7 @@ use crate::doctor::{self, Facts};
 use crate::prelude::*;
 use crate::project::{self, Action, Kind, Target};
 use crate::layout::{self, Edge};
-use crate::{Compiler, Right, sys};
+use crate::{Compiler, Right, Theme, sys};
 use aio::kit::{Button, Field, GlobalKeys, Input, Modal, ToastHost, Tone, Variant, toast, use_interval, use_key_claim};
 use std::time::{Duration, Instant};
 
@@ -352,7 +352,25 @@ fn Shell() -> View {
     use_key_claim("F5", |_| act_on(Action::Run));
     use_key_claim("mod+n", |_| NEW_PROJECT.set(true));
     use_key_claim("F1", |_| ABOUT.set(true));
+    // The page's theme: the chosen one, or the system's, followed live.
+    let theme = part(|c| &c.theme);
+    effect(move || {
+        let t = match theme.get() {
+            Theme::System => "",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        };
+        _ = spawn(async move {
+            let js = format!(
+                "const m=matchMedia('(prefers-color-scheme: dark)'),set=()=>{{document.documentElement.dataset.theme='{t}'||(m.matches?'dark':'light')}};m.onchange=set;set();return true;"
+            );
+            _ = eval(&js).join::<bool>().await;
+        });
+    });
+    // The kit's colors keyed to the chosen theme (its own follow the system).
+    let kit_theme = layout::theme_tokens(&aio::kit::theme::tokens_css(aio::kit::theme::hue("rtide"), false));
     rsx! {
+        style { "{kit_theme}" }
         ToastHost {}
         div { class: match DRAG.get() { Some((Edge::Output, ..)) => "ide dragging rows", Some(_) => "ide dragging", None => "ide" },
             style: {
@@ -421,6 +439,7 @@ fn StatusBar() -> View {
             _ => String::new(),
         })
     });
+    let theme = part(|c| &c.theme);
     rsx! {
         footer { class: "status",
             button { "data-t": "rattlePill", class: "pill {state.get().0}", onclick: |_| _ = act!(show_right(Right::Rattle)),
@@ -428,6 +447,18 @@ fn StatusBar() -> View {
             }
             span { "data-t": "jobStatus", class: "job", "{job}" }
             span { class: "keys", "⌘S save · F5 run · ⌘N new project · F1 about" }
+            {
+                let t = theme.get();
+                let (icon, name) = match t {
+                    Theme::System => ("◐", "System theme"),
+                    Theme::Light => ("☀", "Light theme"),
+                    Theme::Dark => ("☾", "Dark theme"),
+                };
+                rsx! {
+                    button { class: "theme", "data-t": "theme", title: "{name} (click to change)", "aria-label": "{name}",
+                        onclick: move |_| _ = act!(set_theme(t.next())), "{icon}" }
+                }
+            }
         }
     }
 }

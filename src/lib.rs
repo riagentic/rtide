@@ -56,6 +56,28 @@ pub enum Compiler {
     Source,
 }
 
+/// The window's colors.
+#[aio::data]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Theme {
+    /// The system's light or dark, following it as it changes.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The next one the theme button gives.
+    pub fn next(self) -> Self {
+        match self {
+            Theme::System => Theme::Light,
+            Theme::Light => Theme::Dark,
+            Theme::Dark => Theme::System,
+        }
+    }
+}
+
 #[aio::cell(persist, coalesce, id = "ide")]
 pub struct Ide {
     /// Project folders, in the order they were added.
@@ -77,6 +99,7 @@ pub struct Ide {
     pub mode: Mode,
     /// Where Rattle's compiler comes from.
     pub compiler: Compiler,
+    pub theme: Theme,
     /// Panel sizes the person dragged to (px); 0: the default.
     pub left_px: u32,
     pub right_px: u32,
@@ -145,6 +168,10 @@ impl Ide {
 
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
     }
 
     pub fn set_compiler(&mut self, compiler: Compiler) {
