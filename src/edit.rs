@@ -60,6 +60,13 @@ pub fn word_before(text: &str, caret: usize) -> (usize, &str) {
     (start, &text[start..caret])
 }
 
+/// The whole word at the caret, and where it starts.
+pub fn word_at(text: &str, caret: usize) -> (usize, &str) {
+    let (start, _) = word_before(text, caret);
+    let end = text[caret..].find(|c: char| !word_char(c)).map_or(text.len(), |i| caret + i);
+    (start, &text[start..end])
+}
+
 /// What completes `prefix`: the language's keywords and macros, then the
 /// words of `text` (the file without the word being typed), each once, at
 /// most `max`.

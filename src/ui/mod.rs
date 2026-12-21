@@ -459,7 +459,7 @@ fn About() -> View {
                     " and AnTT are Anthropic's, under Apache-2.0. Built with "
                     a { href: "https://github.com/riagentic/aio-rs", "aio-rs" } "."
                 }
-                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · Ctrl+P go to file · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
+                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · F12, Ctrl+B or Ctrl+click go to definition · Ctrl+P go to file · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
             }
         }
     }

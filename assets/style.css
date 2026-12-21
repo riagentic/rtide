@@ -88,6 +88,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .node .name { overflow: hidden; text-overflow: ellipsis; }
 
 /* The editor. */
+.codebox { display: contents; }
 .filetabs { display: flex; flex: none; overflow-x: auto; scrollbar-width: thin; background: var(--side); border-bottom: 1px solid var(--line); }
 .filetabs:empty { display: none; }
 .filetab { display: flex; align-items: center; flex: none; border-right: 1px solid var(--line); color: var(--soft); }

@@ -12,6 +12,7 @@
 - The find box keeps every letter typed in it.
 - Run and Debug start the program with the project's arguments, and take its input under the output.
 - Tests lists the project's tests with how each ended, and runs one alone.
+- F12, Ctrl+B or Ctrl+click goes to where a name is declared, in the project or in Rattle's library (read only).
 - Lines with errors and warnings are marked in the editor, and Problems lists them all.
 
 ## v0.1.17 — 2026-12-20

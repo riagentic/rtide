@@ -30,18 +30,22 @@ pub struct Buffer {
     pub saved: String,
     pub error: Option<String>,
     pub trouble: Option<Trouble>,
+    /// Rattle's own library, opened from the project: to read, not to change.
+    pub read_only: bool,
 }
 
 impl Buffer {
     fn read(path: &str) -> Self {
+        let library = format!("{}/", sys::library(&super::rattle_home()));
+        let inside = untrack(ide).current.as_ref().is_some_and(|p| path.starts_with(&format!("{p}/")));
         match sys::read_text(path) {
-            Ok(t) => Buffer { path: path.into(), text: t.clone(), saved: t, ..Buffer::default() },
+            Ok(t) => Buffer { path: path.into(), text: t.clone(), saved: t, read_only: path.starts_with(&library) && !inside, ..Buffer::default() },
             Err(e) => Buffer { path: path.into(), error: Some(e), ..Buffer::default() },
         }
     }
 
     pub fn dirty(&self) -> bool {
-        !self.path.is_empty() && self.error.is_none() && (self.text != self.saved || self.trouble.is_some())
+        !self.path.is_empty() && self.error.is_none() && !self.read_only && (self.text != self.saved || self.trouble.is_some())
     }
 }
 
@@ -227,6 +231,17 @@ mod tests {
 
     fn disk(file: &str) -> String {
         std::fs::read_to_string(file).unwrap()
+    }
+
+    #[test]
+    fn a_read_only_file_is_never_written() {
+        let (mut ui, d, file) = opened("readonly", "one");
+        assert_eq!(ui.eval("document.querySelector('[data-t=code]').readOnly").to_string(), "false");
+        ui.run(|| BUF.update(|b| (b.read_only, b.text) = (true, "two".into())));
+        assert!(ui.run(save), "nothing to save");
+        assert_eq!(disk(&file), "one");
+        assert_eq!(ui.eval("document.querySelector('[data-t=code]').readOnly").to_string(), "true");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

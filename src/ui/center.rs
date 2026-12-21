@@ -282,6 +282,9 @@ pub fn open_replace() {
 /// Text in place of `start..end`, as typed: Ctrl+Z takes it back. That needs
 /// the field focused; the replace box gets the focus again after.
 async fn put(start: usize, end: usize, text: &str) {
+    if BUF.with_untracked(|b| b.read_only) {
+        return;
+    }
     window::focus(FIELD);
     window::next_frame().await;
     _ = window::set_selection(FIELD, TextSelection { start, end, backward: false }).await;
@@ -320,6 +323,11 @@ fn on_key(e: KeyboardEvent) {
     let m = e.modifiers();
     let ctrl = m.ctrl() || m.meta();
     let open = COMP.with_untracked(Option::is_some);
+    // The field itself refuses typing; what this view does to the text too.
+    let edits = matches!(key.as_str(), "Enter" | "}") || ctrl && matches!(code.as_str(), "Slash" | "Space" | "KeyH");
+    if edits && BUF.with_untracked(|b| b.read_only) {
+        return e.prevent_default();
+    }
     let step = |d: isize| COMP.update(|c| if let Some(c) = c { c.sel = (c.sel as isize + d).rem_euclid(c.items.len() as isize) as usize });
     match key.as_str() {
         "ArrowDown" if open => step(1),
@@ -331,6 +339,9 @@ fn on_key(e: KeyboardEvent) {
         _ if ctrl && code == "Slash" => _ = spawn(comment()),
         // The window's claims miss Ctrl+letter typed here: the field takes them.
         _ if ctrl && code == "KeyS" => _ = save(),
+        // A dev run's F12 is the window's own (DevTools): Ctrl+B does it there.
+        "F12" => _ = spawn(super::goto::definition()),
+        _ if ctrl && code == "KeyB" => _ = spawn(super::goto::definition()),
         _ if ctrl && code == "KeyP" => super::goto::ask(""),
         _ if ctrl && code == "KeyG" => super::goto::ask(":"),
         _ if ctrl && code == "KeyW" => close_open(),
@@ -368,6 +379,7 @@ fn Editor() -> View {
     let text = memo(|| BUF.with(|b| b.text.clone()));
     let error = memo(|| BUF.with(|b| b.error.clone()));
     let dirty = memo(|| BUF.with(|b| b.dirty()));
+    let locked = memo(|| BUF.with(|b| b.read_only));
     let lang = memo(move || highlight::lang_of(&path.get()));
     let spans = memo(move || text.with(|t| highlight::spans(t, lang.get())));
     let shown = memo(move || {
@@ -406,6 +418,7 @@ fn Editor() -> View {
                     span { class: "file", "data-t": "fileName", "{shown}" }
                     if dirty.get() { span { class: "dirty", title: "Unsaved changes", "●" } }
                     span { class: "grow" }
+                    if locked.get() { span { class: "lang", "data-t": "readOnly", title: "Part of Rattle's own library", "Read only" } }
                     span { class: "lang", "{kind}" }
                     Button { "data-t": "save", size: Size::Sm, variant: Variant::Ghost, disabled: !dirty.get(), onclick: |_| _ = save(), "Save" }
                 }
@@ -440,15 +453,18 @@ fn Editor() -> View {
                 if let Some(e) = error.get() {
                     Alert { tone: Tone::Warn, title: rsx! { "Can't open this file" }, "{e}" }
                 } else {
+                    div { class: "codebox", onpointerup: |e: PointerEvent| if e.modifiers().ctrl() || e.modifiers().meta() { _ = spawn(super::goto::definition()); },
                     CodeArea { "data-t": "code", class: "code", value: text.get(), spans: spans.get(), marks: marks.get(), tab_size: TAB as u32,
                         spellcheck: "false", "aria-label": "Editor",
                         // Enter and } are always this view's (indent), even when its answer comes late.
                         "data-aio-prevent": "Enter }",
                         onkeydown: on_key,
+                        "readonly": locked.get(),
                         oninput: |v: String| {
                             typed(v);
                             _ = spawn(complete(false));
                         } }
+                    }
                     if let Some(c) = comp.get() {
                         ul { class: "complete", role: "listbox", "data-t": "completions", style: "left: {c.x}px; top: {c.y}px",
                             for (i, w) in c.items.iter().cloned().enumerate() {

@@ -22,6 +22,7 @@ pub fn outline(text: &str) -> Vec<Symbol> {
     let mut out = vec![];
     let mut modules: Vec<(String, usize)> = vec![];
     let (mut depth, mut test) = (0usize, false);
+    let mut last = String::new();
     // The declaring word just read, and a module whose `{` is to come.
     let (mut word, mut module) = (None::<&'static str>, None::<String>);
     for (n, runs) in highlight::spans(text, Lang::Rattle).into_iter().enumerate() {
@@ -38,7 +39,9 @@ pub fn outline(text: &str) -> Vec<Symbol> {
                 _ => {}
             }
             for (i, piece) in pieces(&t) {
-                let known = DECLARE.iter().copied().find(|d| *d == piece);
+                // `*const T` is a type.
+                let known = DECLARE.iter().copied().find(|d| *d == piece && !(last == "*" && piece == "const"));
+                last = piece.to_string();
                 match (word, piece) {
                     (_, "{") => {
                         depth += 1;
@@ -94,6 +97,43 @@ fn pieces(run: &str) -> Vec<(usize, &str)> {
     out
 }
 
+/// Where the local `word` used at line `line`, column `col` (from 1) was
+/// named, in its own function: the nearest `let`, `for` or parameter before.
+/// `None`: it is no local, or a field or path that only looks like one.
+pub fn local(text: &str, word: &str, line: usize, col: usize) -> Option<(usize, usize)> {
+    let top = outline(text).into_iter().filter(|s| s.kind == "fn" && s.line <= line).map(|s| s.line).next_back()?;
+    // The code's pieces from the function's line on, each at its place.
+    let code: Vec<(usize, usize, String)> = highlight::spans(text, Lang::Rattle)
+        .into_iter()
+        .enumerate()
+        .take(line)
+        .skip(top - 1)
+        .flat_map(|(n, runs)| {
+            let mut col = 1;
+            runs.into_iter().flat_map(move |(class, t)| {
+                let at = col;
+                col += t.chars().count();
+                let said = !matches!(class.as_str(), "com" | "str" | "lt" | "attr");
+                pieces(&t).into_iter().filter(|_| said).map(|(i, p)| (n + 1, at + i, p.to_string())).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let is = |i: Option<usize>, p: &str| i.and_then(|i| code.get(i)).is_some_and(|c| c.2 == p);
+    let used = code.iter().position(|(l, c, p)| *l == line && p == word && (*c..=*c + word.chars().count()).contains(&col))?;
+    // `0..x` is no field of `0.`.
+    if is(used.checked_sub(1), ".") && !is(used.checked_sub(2), ".") || is(used.checked_sub(1), ":") && is(used.checked_sub(2), ":") {
+        return None;
+    }
+    let body = code.iter().position(|c| c.2 == "{").unwrap_or(code.len());
+    (0..=used).rev().find_map(|i| {
+        let before = |n: usize| i.checked_sub(n);
+        let let_or_for = is(before(1), "let") || is(before(1), "for") || is(before(1), "mut") && is(before(2), "let");
+        // `name: Type` before the body: a parameter. In it, a struct's field.
+        let typed = i < body && is(Some(i + 1), ":") && !is(Some(i + 2), ":") && (is(before(1), "(") || is(before(1), ",") || is(before(1), "mut"));
+        (code[i].2 == word && (let_or_for || typed)).then(|| (code[i].0, code[i].1))
+    })
+}
+
 /// One `#[test]` of the project: its name as Rattle's runner says it, where
 /// it is, and the target that runs it.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +172,7 @@ mod unit {
 
     #[test]
     fn the_outline_names_what_is_declared() {
-        let t = "/// fn no\nconst fn one<'a>(x: &'a str) {}\npub struct Two { a: u8 }\nmacro_rules! three { () => {} }\n\
+        let t = "/// fn no\nconst fn one<'a>(x: &'a str) {}\npub struct Two { a: *const Vec }\nmacro_rules! three { () => {} }\n\
                  mod four {\n    mod five {\n        #[test]\n        #[should_panic]\n        fn six() { let s = \"fn seven\"; }\n    }\n    fn eight() {}\n}\n\
                  const _: () = ();\nstatic mut NINE: u8 = 1;\nmod ten;\nfn eleven(f: fn(u8)) {}";
         let got: Vec<_> = outline(t).into_iter().map(|s| (s.name, s.kind, s.line, s.col, s.modules.join("::"), s.test)).collect();
@@ -149,6 +189,25 @@ mod unit {
             is("ten", "mod", 15, 5, "", false),
             is("eleven", "fn", 16, 4, "", false),
         ]);
+    }
+
+    #[test]
+    fn a_local_is_found_in_its_own_function() {
+        let t = "fn a(n: u32) { let x = 1; }\nfn b(n: u32, mut m: u8) {\n    let x = n; P { y: 1, n: 2 };\n    let mut y = x + m;\n    for i in 0..y { p.x(i, A::n, \"n\"); }\n    { let x = 2; x; }\n}";
+        let at = |line: usize, word: &str, nth: usize| {
+            let l = t.lines().nth(line - 1).unwrap();
+            let col = l.match_indices(word).nth(nth).unwrap().0 + 1;
+            local(t, word, line, col)
+        };
+        assert_eq!(at(3, "n", 0), Some((2, 6)), "a parameter");
+        assert_eq!(at(4, "x", 0), Some((3, 9)));
+        assert_eq!(at(4, "m", 1), Some((2, 18)));
+        assert_eq!(at(5, "y", 0), Some((4, 13)));
+        assert_eq!(at(5, "i", 2), Some((5, 9)));
+        assert_eq!(at(5, "x", 0), None, "a method");
+        assert_eq!(at(5, "n", 1), None, "a path");
+        assert_eq!(at(6, "x", 1), Some((6, 11)), "the nearest");
+        assert_eq!(local("x", "x", 1, 1), None);
     }
 
     #[test]

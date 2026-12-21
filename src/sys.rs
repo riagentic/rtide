@@ -239,6 +239,42 @@ pub fn tests(root: &str, entries: &[(String, bool)], targets: &[crate::project::
         .collect()
 }
 
+/// Where Rattle's own library is, in a checkout.
+pub fn library(rattle: &str) -> String {
+    format!("{rattle}/rattle/library")
+}
+
+/// Where `word` is declared: in the project, else in Rattle's library.
+/// `call`: it is a macro's name, or it isn't. Full paths, the library's
+/// tests left out.
+pub fn definitions(root: &str, rattle: &str, word: &str, call: bool) -> Vec<(String, crate::symbols::Symbol)> {
+    let within = |dir: &str| -> Vec<(String, crate::symbols::Symbol)> {
+        list_tree(dir)
+            .into_iter()
+            .filter(|(p, is_dir)| !is_dir && p.ends_with(".rt"))
+            .filter_map(|(p, _)| {
+                let full = format!("{dir}/{p}");
+                let text = read_text(&full).ok().filter(|t| t.contains(word))?;
+                Some((full, text))
+            })
+            .flat_map(|(full, text)| crate::symbols::outline(&text).into_iter().map(move |s| (full.clone(), s)))
+            .filter(|(_, s)| s.name == word && (s.kind == "macro_rules") == call)
+            .collect()
+    };
+    let ours = within(root);
+    if !ours.is_empty() {
+        return ours;
+    }
+    // Files of one are links to the other's: each counts once.
+    let mut seen = std::collections::HashSet::new();
+    ["std", "alloc", "core"]
+        .iter()
+        .flat_map(|c| [format!("{c}/src"), format!("third_party/rust/{c}/src")])
+        .flat_map(|d| within(&format!("{}/{d}", library(rattle))))
+        .filter(|(f, s)| seen.insert((std::fs::canonicalize(f).ok(), s.line, s.col)))
+        .collect()
+}
+
 /// How a file compares with the text last read from it or written to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Disk {
@@ -487,6 +523,25 @@ mod tests {
         std::fs::write(d.join("MODULE.bazel.lock"), "two").unwrap();
         let got = search(&d.to_string_lossy(), "two");
         assert_eq!(got.iter().map(|(p, h)| (p.as_str(), h.line)).collect::<Vec<_>>(), [("src/a.rt", 2)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_name_is_looked_up_in_the_project_then_the_library() {
+        let d = scratch("defs");
+        let put = |p: &str, t: &str| {
+            std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.join(p), t).unwrap();
+        };
+        put("p/src/main.rt", "fn mine() {}\nstruct Vec;");
+        put("r/rattle/library/std/src/lib.rt", "macro_rules! println { () => {} }\npub fn println() {}\npub struct Vec;\npub struct Map;");
+        std::fs::create_dir_all(d.join("r/rattle/library/third_party/rust/std/src")).unwrap();
+        std::os::unix::fs::symlink(d.join("r/rattle/library/std/src/lib.rt"), d.join("r/rattle/library/third_party/rust/std/src/lib.rt")).unwrap();
+        let (p, r) = (d.join("p").to_string_lossy().into_owned(), d.join("r").to_string_lossy().into_owned());
+        let got = |w: &str, call| definitions(&p, &r, w, call).into_iter().map(|(f, s)| (f.starts_with(&p), s.line)).collect::<Vec<_>>();
+        assert_eq!((got("mine", false), got("Vec", false)), (vec![(true, 1)], vec![(true, 2)]), "the project's first");
+        assert_eq!((got("Map", false), got("println", true), got("println", false)), (vec![(false, 4)], vec![(false, 1)], vec![(false, 2)]));
+        assert!(got("none", false).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
