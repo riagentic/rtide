@@ -100,6 +100,45 @@ pub fn lines_with(text: &str, query: &str) -> Vec<usize> {
     text.lines().enumerate().filter(|(_, l)| l.contains(query)).map(|(i, _)| i).collect()
 }
 
+/// A place an output line names: the bytes of it in the line that say so
+/// (`path:line:col`), the path, and the line and column (from 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub from: usize,
+    pub to: usize,
+    pub path: String,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// The place in a line of Rattle's (` --> src/main.rt:2:18`) or Bazel's
+/// (`ERROR: /p/BUILD.bazel:3:14: …`) output.
+pub fn place(text: &str) -> Option<Place> {
+    let from = ["--> ", "::: ", "ERROR: ", "WARNING: "].iter().find_map(|p| {
+        let at = text.len() - text.trim_start().len();
+        text[at..].starts_with(p).then_some(at + p.len())
+    })?;
+    let number = |s: &str| s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].to_string();
+    text[from..].match_indices(':').find_map(|(i, _)| {
+        let line = number(&text[from + i + 1..]);
+        let col = number(text[from + i + 1 + line.len()..].strip_prefix(':')?);
+        let to = from + i + 1 + line.len() + 1 + col.len();
+        let path = text[from..from + i].to_string();
+        (!path.is_empty()).then_some(Place { from, to, path, line: line.parse().ok()?, col: col.parse().ok()? })
+    })
+}
+
+/// The byte offset of a line and column (from 1, in characters), at the
+/// nearest place `text` has.
+pub fn offset(text: &str, line: usize, col: usize) -> usize {
+    let start = match line.saturating_sub(1) {
+        0 => 0,
+        n => text.match_indices('\n').nth(n - 1).map_or(text.len(), |(i, _)| i + 1),
+    };
+    let row = text[start..].split('\n').next().unwrap_or("");
+    start + row.char_indices().nth(col.saturating_sub(1)).map_or(row.len(), |(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +184,27 @@ mod tests {
         assert_eq!(completions(t, "pri", &[], 8), ["println!", "print!"]);
         assert!(completions(t, "", &["fn"], 8).is_empty());
         assert_eq!(completions(t, "c", &["const", "continue", "crate"], 2).len(), 2);
+    }
+
+    #[test]
+    fn an_output_line_names_its_place() {
+        let got = |t: &str| place(t).map(|p| (t[p.from..p.to].to_string(), p.path, p.line, p.col));
+        assert_eq!(got(" --> src/main.rt:2:18"), Some(("src/main.rt:2:18".into(), "src/main.rt".into(), 2, 18)));
+        let bazel = "ERROR: /p/my app/BUILD.bazel:3:14: Running the bodies step of //:x failed: (Exit 1)";
+        assert_eq!(got(bazel), Some(("/p/my app/BUILD.bazel:3:14".into(), "/p/my app/BUILD.bazel".into(), 3, 14)));
+        for no in ["", "error: expected `u32`", "2 |     let x: u32 = 1;", "ERROR: Build did NOT complete", " --> :1:2", " --> a.rt:9", "at 10:20:30"] {
+            assert_eq!(got(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_line_and_column_are_an_offset_in_characters() {
+        let t = "ab\nżółw x\n";
+        assert_eq!(offset(t, 1, 2), 1);
+        assert_eq!(&t[offset(t, 2, 6)..], "x\n");
+        assert_eq!(offset(t, 2, 99), t.len() - 1, "past the line: its end");
+        assert_eq!(offset(t, 99, 1), t.len(), "past the text: its end");
+        assert_eq!(offset(t, 0, 0), 0);
     }
 
     #[test]

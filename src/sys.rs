@@ -232,6 +232,14 @@ pub fn on_disk(path: &str, saved: &str) -> Disk {
     }
 }
 
+/// The file a job's output names, if it is one of the project in `root`:
+/// the editor saves by itself, so it opens nothing of Rattle's own.
+pub fn project_file(root: &str, path: &str) -> Option<String> {
+    let full = Path::new(root).join(path);
+    let inside = full.starts_with(root) && !path.split('/').any(|p| p == "..");
+    (inside && full.is_file()).then(|| full.to_string_lossy().into_owned())
+}
+
 pub fn write_text(path: &str, text: &str) -> Result<(), String> {
     aio::paths::write_atomic(Path::new(path), text.as_bytes(), false).map_err(|e| e.to_string())
 }
@@ -412,6 +420,22 @@ mod tests {
         assert_eq!(read_text(&format!("{dir}/src/main.rt")).unwrap(), "fn main() {}\n");
         assert!(new_file(&format!("{dir}/src/a/b.rt")).is_ok());
         assert!(new_file(&format!("{dir}/src/a/b.rt")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_the_projects_own_files_open_from_the_output() {
+        let d = scratch("where");
+        std::fs::create_dir_all(d.join("p/src")).unwrap();
+        std::fs::write(d.join("p/src/a.rt"), "").unwrap();
+        std::fs::write(d.join("out.rt"), "").unwrap();
+        let root = d.join("p").to_string_lossy().into_owned();
+        let full = format!("{root}/src/a.rt");
+        assert_eq!(project_file(&root, "src/a.rt").as_deref(), Some(full.as_str()));
+        assert_eq!(project_file(&root, &full).as_deref(), Some(full.as_str()));
+        for no in ["src/b.rt", "src", "../out.rt", &d.join("out.rt").to_string_lossy()] {
+            assert_eq!(project_file(&root, no), None, "{no}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

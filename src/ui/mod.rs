@@ -19,6 +19,8 @@ use buffer::{BUF, Buffer, load, save};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Job {
     pub label: String,
+    /// The folder it runs in: its output's relative paths start there.
+    pub cwd: String,
     pub running: bool,
     /// Its lines, with whether each came on stderr.
     pub lines: Vec<(String, bool)>,
@@ -134,7 +136,7 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
     save();
     let start = Instant::now();
     let shown = format!("$ {program} {}", args.iter().map(|a| if a.contains(' ') || a.contains('\n') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" "));
-    JOB.set(Job { label, running: true, lines: vec![(shown, false)], ..Job::default() });
+    JOB.set(Job { label, cwd: cwd.clone(), running: true, lines: vec![(shown, false)], ..Job::default() });
     let (mut rx, abort) = sys::spawn_job(program.into(), args, cwd, sys::path_env(&sys::home()));
     STOP.update(|s| *s = Some(abort));
     spawn_forever(async move {

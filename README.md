@@ -14,7 +14,7 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 |---|---|
 | Left: **Projects** | your Rattle projects; **＋ New** lays one out like `cargo new`, **Open…** adds an existing one |
 | Left: **Files** | the open project's file tree; ＋ new file, ↻ refresh, ↗ show in the file manager; F2 renames, Delete moves to the trash |
-| Middle | the editor (Rattle, AnTT and Bazel highlighting, auto-indent, completion, find) over the output of the last job |
+| Middle | the editor (Rattle, AnTT and Bazel highlighting, auto-indent, completion, find) over the output of the last job; click an error's `file:line` to go there |
 | Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean; **Rattle compiler**: Prebuilt or Source; **Mode**: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program) |
 | Right: **Rattle** | what Rattle needs on this machine (CPU, gcc, git, curl, Rust, musl target, Bazelisk, the source, the compiler, gdb), with its version and location; each missing piece installs with one click, or **Fix all** |
 

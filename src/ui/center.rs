@@ -1,9 +1,10 @@
 //! The middle: the editor over the output of the last job.
 use super::buffer::TroubleBar;
-use super::{BUF, JOB, NEW_PROJECT, PROJ, save, stop_job};
+use super::{BUF, JOB, NEW_PROJECT, PROJ, load, save, stop_job};
 use crate::edit;
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
+use crate::sys;
 use aio::kit::{Alert, Button, CodeArea, EmptyState, Size, Tone, Variant, toast};
 use aio::ui::window;
 
@@ -126,6 +127,25 @@ async fn find_next() {
         None if !q.is_empty() => toast(format!("\"{q}\" isn't in this file."), Tone::Warn),
         None => {}
     }
+}
+
+/// Opens `file` of the project in `root` with the caret at a line and column.
+async fn go_to(root: String, file: String, line: usize, col: usize) {
+    if untrack(ide).current.as_deref() != Some(root.as_str()) {
+        act!(select(root));
+    }
+    act!(open_file(Some(file.clone())));
+    load(Some(&file));
+    // Not there: what was open couldn't be saved, or this can't be read.
+    if BUF.with_untracked(|b| b.path != file || b.error.is_some()) {
+        return;
+    }
+    COMP.set(None);
+    window::focus(FIELD);
+    window::next_frame().await;
+    let at = BUF.with_untracked(|b| edit::offset(&b.text, line, col));
+    _ = window::set_selection(FIELD, TextSelection { start: at, end: at, backward: false }).await;
+    _ = eval(SHOW_CARET_JS).join::<Option<bool>>().await;
 }
 
 /// The editor's keys: the completion list's, then Enter's indent, Ctrl+/,
@@ -304,7 +324,63 @@ fn LogLine(text: String, err: bool, last: bool) -> View {
         _ if err => "dim",
         _ => "",
     };
+    let root = JOB.with_untracked(|j| j.cwd.clone());
+    // A Rattle fix runs elsewhere: only a listed project's files open.
+    let listed = untrack(ide).projects.contains(&root);
+    let place = edit::place(&text).filter(|_| listed).and_then(|p| Some((sys::project_file(&root, &p.path)?, p)));
     rsx! {
-        div { class: "line {class}", "data-aio-reveal": last.then(|| "end".to_string()), "{text}" }
+        div { class: "line {class}", "data-aio-reveal": last.then(|| "end".to_string()),
+            if let Some((file, p)) = place {
+                {text[..p.from].to_string()}
+                button { class: "place", "data-t": "place", title: "Go to this line",
+                    onclick: move |_| _ = spawn(go_to(root.clone(), file.clone(), p.line, p.col)),
+                    {text[p.from..p.to].to_string()} }
+                {text[p.to..].to_string()}
+            } else {
+                "{text}"
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{App, run_job};
+    use aio::testing::TestUi;
+
+    #[test]
+    fn a_click_on_an_errors_place_puts_the_caret_there() {
+        let d = std::env::temp_dir().join(format!("rtide-place-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let text = format!("{}    let ż = bad;\n", "// a line\n".repeat(200));
+        std::fs::write(d.join("src/main.rt"), &text).unwrap();
+        let root = d.to_string_lossy().into_owned();
+        let mut ui = TestUi::new(App);
+        let r = root.clone();
+        ui.run(move || _ = act!(add_project(r)));
+        let say = "echo 'error: nothing named `bad`'; echo ' --> src/main.rt:201:13'; echo ' --> src/none.rt:1:1'";
+        let r = root.clone();
+        ui.run(move || run_job("Build".into(), "sh", vec!["-c".into(), say.into()], r, || {}));
+        ui.until("the job to end", || !JOB.get_untracked().running);
+        ui.settle();
+        assert_eq!(ui.count("[data-t=place]"), 1, "only a file that is there");
+        assert_eq!(ui.text("place"), "src/main.rt:201:13");
+        // The test page is as tall as its content: a small editor scrolls.
+        ui.eval("document.head.insertAdjacentHTML('beforeend', '<style>.editor .code { max-height: 300px }</style>'); true");
+        ui.click("place");
+        let want = text[..text.find("bad").unwrap()].encode_utf16().count() as u64;
+        let caret = "(()=>{const t=document.querySelector('[data-t=code]');return t?[t.selectionStart,document.activeElement===t,(t.closest('.aio-code')||t).scrollTop>0]:null})()";
+        let mut got = ui.eval(caret).to_string();
+        for _ in 0..40 {
+            if got == format!("[{want},true,true]") {
+                break;
+            }
+            ui.wait(std::time::Duration::from_millis(50));
+            got = ui.eval(caret).to_string();
+        }
+        assert_eq!(got, format!("[{want},true,true]"), "caret, focus, scrolled");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

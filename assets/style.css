@@ -122,6 +122,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .line.err { color: var(--bad); }
 .line.warn { color: var(--warn); }
 .line.dim { color: var(--soft); }
+.line .place { border: 0; padding: 0; background: transparent; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; user-select: text; }
 
 /* The right panel. */
 .head h2 { margin: 6px 0 2px; font-size: 17px; font-weight: 600; }
