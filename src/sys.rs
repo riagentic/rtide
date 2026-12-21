@@ -229,6 +229,16 @@ pub fn search(root: &str, query: &str) -> Vec<(String, crate::edit::Hit)> {
         .collect()
 }
 
+/// The `#[test]`s of the project's Rattle files, as its BUILD files run them.
+pub fn tests(root: &str, entries: &[(String, bool)], targets: &[crate::project::Target]) -> Vec<crate::symbols::Test> {
+    entries
+        .iter()
+        .filter(|(p, dir)| !dir && p.ends_with(".rt"))
+        .filter_map(|(p, _)| Some((p, crate::project::test_target(p, targets)?, read_text(&format!("{root}/{p}")).ok()?)))
+        .flat_map(|(p, (pkg, target, krate), text)| crate::symbols::tests(p, &text, pkg, krate, target))
+        .collect()
+}
+
 /// How a file compares with the text last read from it or written to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Disk {

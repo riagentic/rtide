@@ -1,6 +1,6 @@
 //! The middle: the editor over the output of the last job.
 use super::buffer::TroubleBar;
-use super::{BUF, INPUT, JOB, NEW_PROJECT, PROBLEMS, PROJ, give, load, save, stop_job};
+use super::{BUF, INPUT, JOB, NEW_PROJECT, ENDED, PROBLEMS, PROJ, TESTS, give, load, run_test, save, stop_job};
 use crate::edit;
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
@@ -54,6 +54,7 @@ fn typed(text: String) {
 enum Below {
     Output,
     Problems,
+    Tests,
 }
 
 static BELOW: Global<Below> = Global::new(|| Below::Output);
@@ -488,12 +489,20 @@ fn Output() -> View {
                 button { class: "icon-btn", "aria-label": "Show or hide the output", onclick: move |_| collapsed.set(!collapsed.get()),
                     if collapsed.get() { "▸" } else { "▾" } }
                 div { class: "switch", role: "tablist", "aria-label": "Panel",
-                    for (b, name) in [(Below::Output, "Output"), (Below::Problems, "Problems")] {
+                    for (b, name) in [(Below::Output, "Output"), (Below::Problems, "Problems"), (Below::Tests, "Tests")] {
                         button { key: "{name}", role: "tab", "aria-selected": BELOW.get() == b, "data-t": "below{name}",
                             class: if BELOW.get() == b { "on" } else { "" },
                             onclick: move |_| { BELOW.set(b); collapsed.set(false); },
                             "{name}"
-                            if b == Below::Problems && PROBLEMS.with(|p| !p.is_empty()) { span { class: "count", {PROBLEMS.with(Vec::len).to_string()} } } }
+                            {
+                                let bad = match b {
+                                    Below::Output => 0,
+                                    Below::Problems => PROBLEMS.with(Vec::len),
+                                    Below::Tests => ENDED.with(|e| e.values().flatten().count()),
+                                };
+                                rsx! { if bad > 0 { span { class: "count", "{bad}" } } }
+                            }
+                        }
                     }
                 }
                 span { class: "state {head.get().0}" }
@@ -507,6 +516,8 @@ fn Output() -> View {
             }
             if !collapsed.get() && BELOW.get() == Below::Problems {
                 Problems {}
+            } else if !collapsed.get() && BELOW.get() == Below::Tests {
+                Tests {}
             } else if !collapsed.get() {
                 div { class: "log", "data-t": "log", role: "log",
                     for (i, (l, err)) in lines.get().into_iter().enumerate() {
@@ -514,6 +525,40 @@ fn Output() -> View {
                     }
                 }
                 if reads.get() { JobInput {} }
+            }
+        }
+    }
+}
+
+/// The project's tests and how each ended: ▶ runs one, its name goes to it.
+#[component]
+fn Tests() -> View {
+    let root = memo(|| PROJ.with(|p| p.root.clone()));
+    let running = memo(|| JOB.with(|j| j.running));
+    rsx! {
+        div { class: "log", "data-t": "tests",
+            if TESTS.with(Vec::is_empty) {
+                p { class: "muted", "No tests. Put #[test] over a function, in a package with a rattle_test." }
+            }
+            for t in TESTS.get() {
+                {
+                    let (r, file) = (root.get(), format!("{}/{}", root.get(), t.path));
+                    let ended = ENDED.with(|e| e.get(&t.name).cloned());
+                    let (class, mark, said) = match &ended {
+                        None => ("row", "·", "Not run".to_string()),
+                        Some(None) => ("row ok", "✓", "Passed".to_string()),
+                        Some(Some(why)) => ("row err", "✗", why.clone()),
+                    };
+                    let (name, one) = (t.name.clone(), t.clone());
+                    rsx! {
+                        div { key: "{t.name}", class: "{class}", "data-t": "test-{name}",
+                            span { role: "img", "aria-label": "{said}", "{mark}" }
+                            button { class: "run", disabled: running.get(), title: "Run this test", "aria-label": "Run {name}", "data-t": "runTest-{name}", onclick: move |_| run_test(&one), "▶" }
+                            button { class: "grow", title: "Go to it", onclick: move |_| _ = spawn(go_to(r.clone(), file.clone(), t.line, t.col)), "{name}" }
+                            if class == "row err" { span { class: "muted", "{said}" } }
+                        }
+                    }
+                }
             }
         }
     }

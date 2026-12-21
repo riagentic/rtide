@@ -6,6 +6,8 @@ use crate::project::{self, Action, Kind, Target};
 use crate::layout::{self, Edge};
 use crate::{Compiler, Right, Theme, sys};
 use aio::kit::{Button, Field, GlobalKeys, Input, Modal, ToastHost, Tone, Variant, toast, use_interval, use_key_claim};
+use crate::symbols::{self, Test};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 mod buffer;
@@ -51,6 +53,9 @@ pub static JOB: Global<Job> = Global::new(Job::default);
 /// What the last job on the project found wrong, its paths full.
 pub static PROBLEMS: Global<Vec<Problem>> = Global::new(Vec::new);
 static STOP: Global<Option<tokio::task::AbortHandle>> = Global::new(|| None);
+/// The project's tests, and how each last ended (`None`: passed, else why not).
+pub static TESTS: Global<Vec<Test>> = Global::new(Vec::new);
+pub static ENDED: Global<BTreeMap<String, Option<String>>> = Global::new(BTreeMap::new);
 /// Where the running program's input goes, while it takes any.
 pub static INPUT: Global<Option<tokio::sync::mpsc::UnboundedSender<Option<String>>>> = Global::new(|| None);
 pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
@@ -184,6 +189,8 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, rea
             j.outcome = Some(ended.unwrap_or_else(|| ("Stopped".into(), false)));
         });
         if let Some(root) = ours {
+            let ended = JOB.with_untracked(|j| j.lines.iter().filter_map(|(l, _)| symbols::test_result(l)).collect::<Vec<_>>());
+            ENDED.update(|e| e.extend(ended));
             let found = JOB.with_untracked(|j| edit::problems(j.lines.iter().map(|(l, _)| l.as_str())));
             PROBLEMS.set(found.into_iter().filter_map(|p| Some(Problem { path: sys::project_file(&root, &p.path)?, ..p })).collect());
         }
@@ -249,10 +256,41 @@ pub fn act_on(action: Action) {
     match own.and_then(|own| project::bazel_args(action, target.as_deref(), &own)) {
         Ok(args) => {
             let what = target.filter(|_| matches!(action, Action::Run | Action::Debug | Action::Check)).map(|t| format!(" {t}")).unwrap_or_default();
+            if action == Action::Test {
+                ENDED.set(BTreeMap::new());
+            }
             run_job(format!("{}{what}", action.label()), "bazel", args, root, starts, refresh);
         }
         Err(e) => toast(e, Tone::Warn),
     }
+}
+
+/// Runs one test alone.
+pub fn run_test(t: &Test) {
+    let Some(root) = untrack(ide).current.clone() else { return };
+    if !save() {
+        toast("This file isn't saved yet: choose what to do with it first.", Tone::Warn);
+        return;
+    }
+    match project::one_test_args(&t.target, &t.name) {
+        Ok(args) => {
+            ENDED.update(|e| _ = e.remove(&t.name));
+            run_job(format!("Test {}", t.name), "bazel", args, root, false, refresh);
+        }
+        Err(e) => toast(e, Tone::Warn),
+    }
+}
+
+/// Reads the project's tests again, off the UI thread.
+fn list_tests() {
+    let p = PROJ.get_untracked();
+    spawn(async move {
+        let root = p.root.clone();
+        let found = aio::rt().spawn_blocking(move || sys::tests(&p.root, &p.entries, &p.targets)).await;
+        if PROJ.with_untracked(|now| now.root == root) {
+            TESTS.set(found.unwrap_or_default());
+        }
+    });
 }
 
 /// Runs a Rattle fix (a `sh` script), then probes again.
@@ -318,6 +356,19 @@ pub fn App() -> View {
         refresh();
     });
     effect(move || load(open.get().as_deref()));
+    // Another project, or a file added or saved: its tests may differ.
+    let saved = memo(|| BUF.with(|b| b.saved.clone()));
+    effect(move || {
+        PROJ.with(|_| ());
+        saved.with(|_| ());
+        list_tests();
+    });
+    let root = memo(|| PROJ.with(|p| p.root.clone()));
+    effect(move || {
+        root.with(|_| ());
+        ENDED.set(BTreeMap::new());
+        PROBLEMS.set(vec![]);
+    });
     // First start on a machine that isn't ready: show what's missing.
     effect(move || {
         let ready = FACTS.with(|f| f.as_ref().map(|f| doctor::ready(&doctor::checks(f))));

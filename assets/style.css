@@ -137,6 +137,11 @@ code { font-family: var(--mono); font-size: 12px; }
 .log .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-radius: 5px; padding: 2px 6px; background: transparent; font: inherit; color: var(--ink); cursor: pointer; }
 .log .row:hover { background: var(--hover); }
 .log .row.err > :first-child { color: var(--bad); }
+div.row { cursor: default; }
+.log .row.ok > :first-child { color: var(--ok); }
+.log .row button { border: 0; padding: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.log .row .run { color: var(--accent); }
+.log .row .run:disabled { opacity: .4; cursor: default; }
 .log .row.warn > :first-child { color: var(--warn); }
 .count { margin-left: 5px; padding: 0 5px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 10px; }
 .findbar.input { border-top: 1px solid var(--line); border-bottom: 0; }

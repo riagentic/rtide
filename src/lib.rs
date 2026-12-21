@@ -11,6 +11,7 @@ pub mod edit;
 pub mod highlight;
 pub mod layout;
 pub mod project;
+pub mod symbols;
 pub mod sys;
 mod ui;
 

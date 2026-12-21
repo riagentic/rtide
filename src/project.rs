@@ -146,6 +146,21 @@ pub enum Kind {
 pub struct Target {
     pub label: String,
     pub kind: Kind,
+    /// A test's: the crate it tests.
+    pub tests: Option<String>,
+}
+
+/// A rule's text attribute.
+fn said<'a>(call: &'a str, attribute: &str) -> Option<&'a str> {
+    call.split(attribute).skip(1).find_map(|rest| rest.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?.split('"').next())
+}
+
+/// The test target of a file's package, the innermost: (package, target, the crate it tests).
+pub fn test_target<'a>(path: &str, all: &'a [Target]) -> Option<(&'a str, &'a str, &'a str)> {
+    all.iter()
+        .filter_map(|t| Some((t.label.strip_prefix("//")?.split(':').next()?, t.label.as_str(), t.tests.as_deref()?)))
+        .filter(|(pkg, ..)| pkg.is_empty() || path.strip_prefix(pkg).is_some_and(|r| r.starts_with('/')))
+        .max_by_key(|(pkg, ..)| pkg.len())
 }
 
 /// The Rattle targets in a project's BUILD files, given as (package, text).
@@ -159,12 +174,10 @@ pub fn targets(builds: &[(String, String)]) -> Vec<Target> {
                 }
                 let call = &text[at + rule.len()..];
                 let call = &call[..call.find("\n)").unwrap_or(call.len())];
-                let name = call.split("name").skip(1).find_map(|rest| {
-                    let rest = rest.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
-                    rest.split('"').next()
-                });
-                if let Some(n) = name {
-                    out.push(Target { label: format!("//{pkg}:{n}"), kind });
+                if let Some(n) = said(call, "name") {
+                    // A test names the crate whose tests it runs.
+                    let tests = said(call, "crate").filter(|_| kind == Kind::Test).map(|c| c.rsplit([':', '/']).next().unwrap_or(c).to_string());
+                    out.push(Target { label: format!("//{pkg}:{n}"), kind, tests });
                 }
             }
         }
@@ -324,11 +337,26 @@ pub fn bazel_args(action: Action, target: Option<&str>, args: &[String]) -> Resu
         // The backtrace only if it stopped (a crash): `bt` on an ended program fails
         // the batch. gdb exits with the program's code.
         Action::Debug => with("run", &[r#"--run_under=gdb -q -batch -return-child-result -ex run -ex "python gdb.selected_inferior().pid and gdb.execute('bt')" --args"#, aim()?]).into_iter().chain(own()).collect(),
-        Action::Test => with("test", &["//..."]),
+        // Every test's own line, those that passed too.
+        Action::Test => with("test", &["--test_output=all", "//..."]),
         Action::Build => with("build", &["//..."]),
         Action::Check => with("run", &[&format!("{}.dev", aim()?)]),
         Action::Clean => vec!["clean".into()],
     })
+}
+
+/// Bazel's arguments to run one test. Rattle's runner takes the list of a
+/// crate's tests: it gets that list with this one alone.
+pub fn one_test_args(target: &str, name: &str) -> Result<Vec<String>, String> {
+    if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | ':')) {
+        return Err(format!("{name} isn't a test's name."));
+    }
+    let under = format!(
+        "--run_under=bash -c 'read -r _ run plain io list _ < <(tail -n 1 \"$0\"); one=$(mktemp); trap \"rm -f $one\" EXIT; \
+         while read -r id name rest; do [ \"$name\" = \"{name}\" ] && echo \"$id $name $rest\"; done < \"$list\" > \"$one\"; \
+         bash \"$run\" \"$plain\" \"$io\" \"$one\"'"
+    );
+    Ok(["run", "--color=no", "--curses=no", &under, target].map(String::from).to_vec())
 }
 
 #[cfg(test)]
@@ -358,7 +386,7 @@ mod tests {
         assert_eq!(labels, ["//:demo", "//:demo_unproved", "//:demo_release", "//:tests"]);
         assert!(build.contains("proved = False") && build.contains("o3 = True") && build.matches("tags = [\"manual\"]").count() == 2, "//... leaves them out");
         assert!(!is_mode_build("//:demo", &t) && is_mode_build("//:demo_unproved", &t) && is_mode_build("//:demo_release", &t));
-        let alone = [Target { label: "//:x_release".into(), kind: Kind::Binary }];
+        let alone = [Target { label: "//:x_release".into(), kind: Kind::Binary, tests: None }];
         assert!(!is_mode_build("//:x_release", &alone), "a binary named so with no base is its own");
     }
 
@@ -419,7 +447,7 @@ mod tests {
     #[test]
     fn targets_in_packages() {
         let b = "load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\n\nrattle_library(\n    name = \"hive\",\n    deps = [],\n)\nmy_rattle_binary(name = \"no\")\n";
-        assert_eq!(targets(&[("hive".into(), b.into())]), [Target { label: "//hive:hive".into(), kind: Kind::Library }]);
+        assert_eq!(targets(&[("hive".into(), b.into())]), [Target { label: "//hive:hive".into(), kind: Kind::Library, tests: None }]);
     }
 
     #[test]
@@ -439,6 +467,31 @@ mod tests {
         assert_eq!(names(&["src/a"]), ["src", "BUILD.bazel"], "a closed parent hides its open child");
         let r = &rows(&e, &["src".into()])[2];
         assert_eq!((r.name.as_str(), r.depth, r.dir), ("main.rt", 1, false));
+    }
+
+    #[test]
+    fn a_file_is_tested_by_its_own_packages_target() {
+        let rule = |n: &str, c: &str| format!("rattle_test(\n    name = \"{n}\",\n    crate = \"{c}\",\n)\n");
+        let all = targets(&[("".into(), rule("tests", ":app")), ("lib/x".into(), rule("t", "//lib/x:x"))]);
+        assert_eq!(test_target("src/main.rt", &all), Some(("", "//:tests", "app")));
+        assert_eq!(test_target("lib/x/src/a.rt", &all), Some(("lib/x", "//lib/x:t", "x")));
+        assert_eq!(test_target("lib/xy/a.rt", &all), Some(("", "//:tests", "app")));
+        assert_eq!(test_target("a.rt", &[]), None);
+    }
+
+    /// The script against a stand-in for Rattle's runner.
+    #[test]
+    fn one_test_runs_alone() {
+        let d = std::env::temp_dir().join(format!("rtide-one-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("run.sh"), "echo \"$1 $2\"; cat \"$3\"\n").unwrap();
+        std::fs::write(d.join("list"), "1f app::a\n2f app::ab panics it broke\n").unwrap();
+        std::fs::write(d.join("tests.sh"), "#!/bin/sh\nexec run.sh plain io list \"$@\"\n").unwrap();
+        let under = one_test_args("//:t", "app::ab").unwrap()[3].strip_prefix("--run_under=").unwrap().to_string();
+        let out = std::process::Command::new("bash").args(["-c", &format!("{under} ./tests.sh")]).current_dir(&d).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "plain io\n2f app::ab panics it broke\n", "{out:?}");
+        assert!(one_test_args("//:t", "a\"; rm").is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
