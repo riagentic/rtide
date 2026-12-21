@@ -27,6 +27,14 @@ struct Comp {
 static COMP: Global<Option<Comp>> = Global::new(|| None);
 /// The find bar's query, while it is open.
 static FIND: Global<Option<String>> = Global::new(|| None);
+/// What replaces it, while the bar offers that (Ctrl+H).
+static REPLACE: Global<Option<String>> = Global::new(|| None);
+
+fn close_find() {
+    FIND.set(None);
+    REPLACE.set(None);
+    window::focus(FIELD);
+}
 
 /// The editor's new text; the marks under the edit move with their lines.
 fn typed(text: String) {
@@ -263,6 +271,46 @@ pub async fn go_to(root: String, file: String, line: usize, col: usize) {
     _ = eval(SHOW_CARET_JS).join::<Option<bool>>().await;
 }
 
+/// Ctrl+H: the find bar, with what to replace it by.
+pub fn open_replace() {
+    FIND.update(|f| _ = f.get_or_insert_default());
+    REPLACE.update(|r| _ = r.get_or_insert_default());
+    window::focus("[data-t=findQuery]");
+}
+
+/// Text in place of `start..end`, as typed: Ctrl+Z takes it back. That needs
+/// the field focused; the replace box gets the focus again after.
+async fn put(start: usize, end: usize, text: &str) {
+    window::focus(FIELD);
+    window::next_frame().await;
+    _ = window::set_selection(FIELD, TextSelection { start, end, backward: false }).await;
+    _ = window::insert_text(FIELD, text).await;
+    window::focus("[data-t=replaceWith]");
+}
+
+/// Replaces the match that is selected and goes to the next; none is
+/// selected yet: only goes there.
+async fn replace_next() {
+    let (Some(q), Some(with)) = (FIND.get_untracked(), REPLACE.get_untracked()) else { return };
+    let Ok(sel) = window::selection(FIELD).await else { return };
+    let text = BUF.with_untracked(|b| b.text.clone());
+    if !q.is_empty() && text.get(sel.start..sel.end) == Some(q.as_str()) {
+        put(sel.start, sel.end, &with).await;
+        window::next_frame().await;
+    }
+    find_next().await;
+}
+
+async fn replace_all() {
+    let (Some(q), Some(with)) = (FIND.get_untracked(), REPLACE.get_untracked()) else { return };
+    let text = BUF.with_untracked(|b| b.text.clone());
+    let n = if q.is_empty() { 0 } else { text.matches(&q).count() };
+    if n > 0 {
+        put(0, text.len(), &text.replace(&q, &with)).await;
+    }
+    toast(format!("{n} replaced"), if n > 0 { Tone::Success } else { Tone::Warn });
+}
+
 /// The editor's keys: the completion list's, then Enter's indent, Ctrl+/,
 /// Ctrl+Space and Ctrl+F. Decided at once, so the field's own action can be
 /// stopped (a window waits for the answer to a keydown).
@@ -292,6 +340,7 @@ fn on_key(e: KeyboardEvent) {
             FIND.update(|f| if f.is_none() { *f = Some(String::new()) });
             window::focus("[data-t=findQuery]");
         }
+        _ if ctrl && code == "KeyH" => open_replace(),
         _ => {
             if open && matches!(key.as_str(), "ArrowLeft" | "ArrowRight" | "Home" | "End" | "PageUp" | "PageDown") {
                 COMP.set(None);
@@ -325,6 +374,8 @@ fn Editor() -> View {
         path.with(|p| p.strip_prefix(&format!("{root}/")).unwrap_or(p).to_string())
     });
     let find = memo(|| FIND.get());
+    let finding = memo(|| FIND.with(Option::is_some));
+    let replacing = memo(|| REPLACE.with(Option::is_some));
     let here = memo(move || path.with(|p| PROBLEMS.with(|all| all.iter().filter(|x| x.path == *p && x.line > 0).cloned().collect::<Vec<_>>())));
     let marks = memo(move || {
         let q = find.get().unwrap_or_default();
@@ -357,17 +408,31 @@ fn Editor() -> View {
                     span { class: "lang", "{kind}" }
                     Button { "data-t": "save", size: Size::Sm, variant: Variant::Ghost, disabled: !dirty.get(), onclick: |_| _ = save(), "Save" }
                 }
-                if let Some(q) = find.get() {
+                // Open or not, never the text: the box being typed in stays the same one.
+                if finding.get() {
                     div { class: "findbar",
-                        input { "data-t": "findQuery", "aria-label": "Find", placeholder: "Find (Enter: next, Esc: close)", value: "{q}",
+                        input { "data-t": "findQuery", "aria-label": "Find", placeholder: "Find (Enter: next, Esc: close)", value: find.get().unwrap_or_default(),
                             oninput: move |e| FIND.set(Some(e.value())),
                             onkeydown: move |e| match e.key().to_string().as_str() {
                                 "Enter" => { e.prevent_default(); _ = spawn(find_next()); }
-                                "Escape" => { e.prevent_default(); FIND.set(None); window::focus(FIELD); }
+                                "Escape" => { e.prevent_default(); close_find(); }
                                 _ => {}
                             } }
-                        span { class: "muted small", "data-t": "findCount", {format!("{} line(s)", text.with(|t| edit::lines_with(t, &q).len()))} }
-                        Button { size: Size::Sm, variant: Variant::Ghost, "aria-label": "Close find", onclick: |_| FIND.set(None), "✕" }
+                        span { class: "muted small", "data-t": "findCount", {format!("{} line(s)", text.with(|t| edit::lines_with(t, &find.get().unwrap_or_default()).len()))} }
+                        Button { size: Size::Sm, variant: Variant::Ghost, "aria-label": "Close find", onclick: |_| close_find(), "✕" }
+                    }
+                    if replacing.get() {
+                        div { class: "findbar",
+                            input { "data-t": "replaceWith", "aria-label": "Replace with", placeholder: "Replace with (Enter: this one and go on)", value: REPLACE.get().unwrap_or_default(),
+                                oninput: move |e| REPLACE.set(Some(e.value())),
+                                onkeydown: move |e| match e.key().to_string().as_str() {
+                                    "Enter" => { e.prevent_default(); _ = spawn(replace_next()); }
+                                    "Escape" => { e.prevent_default(); close_find(); }
+                                    _ => {}
+                                } }
+                            Button { "data-t": "replaceOne", size: Size::Sm, variant: Variant::Ghost, onclick: |_| _ = spawn(replace_next()), "Replace" }
+                            Button { "data-t": "replaceAll", size: Size::Sm, variant: Variant::Ghost, onclick: |_| _ = spawn(replace_all()), "All" }
+                        }
                     }
                 }
                 TroubleBar {}
@@ -554,6 +619,34 @@ mod tests {
         assert!(ui.text("problem").contains("nothing named `bad`") && ui.text("problem").contains("src/main.rt:202:13"), "{}", ui.text("problem"));
         ui.click("problem");
         ui.click("belowOutput");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn replace_one_then_all_and_undo() {
+        let d = std::env::temp_dir().join(format!("rtide-replace-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("a.rt").to_string_lossy().into_owned();
+        std::fs::write(&file, "żab ab ab").unwrap();
+        let mut ui = TestUi::new(App);
+        ui.run(move || _ = act!(open_file(Some(file))));
+        ui.settle();
+        ui.run(open_replace);
+        ui.type_text("findQuery", "ab");
+        ui.type_text("replaceWith", "x");
+        ui.eval("document.querySelector('[data-t=code]').setSelectionRange(0, 0); true");
+        let text = |want: &'static str| move || BUF.with_untracked(|b| b.text == want);
+        ui.click("replaceOne");
+        ui.settle();
+        assert_eq!(ui.read(&BUF).text, "żab ab ab", "the first click only finds it");
+        ui.click("replaceOne");
+        ui.until("one replaced", text("żx ab ab"));
+        ui.settle();
+        ui.click("replaceAll");
+        ui.until("all replaced", text("żx x x"));
+        ui.eval("document.querySelector('[data-t=code]').focus(); document.execCommand('undo'); true");
+        ui.until("the undo", text("żx ab ab"));
         std::fs::remove_dir_all(d).unwrap();
     }
 

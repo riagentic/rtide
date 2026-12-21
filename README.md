@@ -22,7 +22,7 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 The editor saves by itself a second after you stop typing and when the window closes. If another
 program changed or removed the file, it asks before anything is overwritten.
 
-Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, Ctrl+P go to a file, Ctrl+G go to a line, Ctrl+F find, Ctrl+Shift+F search the project, Ctrl+/ comment, Ctrl+Space
+Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, Ctrl+P go to a file, Ctrl+G go to a line, Ctrl+F find, Ctrl+H replace, Ctrl+Shift+F search the project, Ctrl+/ comment, Ctrl+Space
 complete, Ctrl+W close the file, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
 bottom right switches the theme (system, light, dark). New projects share one Bazel cache
 (`~/.cache/rtide/bazel`), so only the first one proves Rattle's standard library.

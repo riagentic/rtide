@@ -325,6 +325,7 @@ fn Shell() -> View {
     use_key_claim("mod+shift+f", |_| left::open_search());
     use_key_claim("mod+p", |_| goto::ask(""));
     use_key_claim("mod+g", |_| goto::ask(":"));
+    use_key_claim("mod+h", |_| center::open_replace());
     use_key_claim("F1", |_| ABOUT.set(true));
     // The page's theme: the chosen one, or the system's, followed live.
     let theme = part(|c| &c.theme);
@@ -386,7 +387,7 @@ fn About() -> View {
                     " and AnTT are Anthropic's, under Apache-2.0. Built with "
                     a { href: "https://github.com/riagentic/aio-rs", "aio-rs" } "."
                 }
-                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · Ctrl+P go to file · Ctrl+G go to line · Ctrl+F find · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
+                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · Ctrl+P go to file · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
             }
         }
     }
