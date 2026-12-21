@@ -92,6 +92,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .editor .code:focus-within { outline: 0; }
 .editor .aio-code__line::before { color: color-mix(in srgb, var(--soft) 70%, transparent); }
 .editor > .aio-alert { margin: 16px; }
+.editor > .aio-alert .bar { padding: 8px 0 0; }
 .aio-empty { margin: auto; text-align: center; padding: 24px; color: var(--soft); max-width: 340px; }
 .center-msg { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 0; color: var(--soft); }
 

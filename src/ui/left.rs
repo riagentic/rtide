@@ -173,7 +173,9 @@ fn RenameFile() -> View {
             return problem.set(e);
         }
         let (from, to) = (format!("{root}/{rel}"), if dir.is_empty() { format!("{root}/{new}") } else { format!("{root}/{dir}/{new}") });
-        save();
+        if !save() {
+            return problem.set("The open file isn't saved yet: close this and choose what to do with it first.".into());
+        }
         match sys::rename_path(&from, &to) {
             Ok(()) => {
                 follow(&from, Some(&to));

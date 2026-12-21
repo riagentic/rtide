@@ -18,6 +18,9 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 | Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean; **Rattle compiler**: Prebuilt or Source; **Mode**: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program) |
 | Right: **Rattle** | what Rattle needs on this machine (CPU, gcc, git, curl, Rust, musl target, Bazelisk, the source, the compiler, gdb), with its version and location; each missing piece installs with one click, or **Fix all** |
 
+The editor saves by itself a second after you stop typing and when the window closes. If another
+program changed or removed the file, it asks before anything is overwritten.
+
 Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, Ctrl+F find, Ctrl+/ comment, Ctrl+Space
 complete, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
 bottom right switches the theme (system, light, dark). New projects share one Bazel cache

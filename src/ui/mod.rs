@@ -8,24 +8,12 @@ use crate::{Compiler, Right, Theme, sys};
 use aio::kit::{Button, Field, GlobalKeys, Input, Modal, ToastHost, Tone, Variant, toast, use_interval, use_key_claim};
 use std::time::{Duration, Instant};
 
+mod buffer;
 mod center;
 mod left;
 mod right;
 
-/// The file in the editor: its text, and what is on disk.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Buffer {
-    pub path: String,
-    pub text: String,
-    pub saved: String,
-    pub error: Option<String>,
-}
-
-impl Buffer {
-    pub fn dirty(&self) -> bool {
-        !self.path.is_empty() && self.error.is_none() && self.text != self.saved
-    }
-}
+use buffer::{BUF, Buffer, load, save};
 
 /// The job the buttons started: one at a time.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,7 +43,6 @@ pub struct Proj {
 /// Output lines kept: older ones go.
 const MAX_LINES: usize = 5000;
 
-pub static BUF: Global<Buffer> = Global::new(Buffer::default);
 pub static JOB: Global<Job> = Global::new(Job::default);
 static STOP: Global<Option<tokio::task::AbortHandle>> = Global::new(|| None);
 pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
@@ -136,36 +123,6 @@ pub fn refresh() {
     let user_bazelrc = sys::read_opt(&format!("{root}/user.bazelrc"));
     let module = sys::read_opt(&format!("{root}/MODULE.bazel")).unwrap_or_default();
     PROJ.set(Proj { root, entries, targets, user_bazelrc, module });
-}
-
-/// Writes the editor's text if it changed. `false`: it couldn't.
-pub fn save() -> bool {
-    let b = BUF.get_untracked();
-    if !b.dirty() {
-        return true;
-    }
-    match sys::write_text(&b.path, &b.text) {
-        Ok(()) => {
-            BUF.update(|n| n.saved = b.text);
-            true
-        }
-        Err(e) => {
-            toast(format!("Couldn't save: {e}"), Tone::Error);
-            false
-        }
-    }
-}
-
-/// Puts `path` in the editor (saving what was there).
-pub fn load(path: &str) {
-    if BUF.with_untracked(|b| b.path == path) {
-        return;
-    }
-    save();
-    BUF.set(match sys::read_text(path) {
-        Ok(t) => Buffer { path: path.into(), text: t.clone(), saved: t, error: None },
-        Err(e) => Buffer { path: path.into(), error: Some(e), ..Buffer::default() },
-    });
 }
 
 /// Starts a job, its output in the panel. `then` runs once it ends.
@@ -249,6 +206,10 @@ pub fn act_on(action: Action) {
         toast("Debug needs gdb: install it from the Rattle tab.", Tone::Warn);
         return;
     }
+    if !save() {
+        toast("This file isn't saved yet: choose what to do with it first.", Tone::Warn);
+        return;
+    }
     match project::bazel_args(action, target.as_deref()) {
         Ok(args) => {
             let what = target.filter(|_| matches!(action, Action::Run | Action::Debug | Action::Check)).map(|t| format!(" {t}")).unwrap_or_default();
@@ -320,13 +281,7 @@ pub fn App() -> View {
         current.with(|_| ());
         refresh();
     });
-    effect(move || match open.get() {
-        Some(p) => load(&p),
-        None => {
-            save();
-            BUF.set(Buffer::default());
-        }
-    });
+    effect(move || load(open.get().as_deref()));
     // First start on a machine that isn't ready: show what's missing.
     effect(move || {
         let ready = FACTS.with(|f| f.as_ref().map(|f| doctor::ready(&doctor::checks(f))));
@@ -372,6 +327,7 @@ fn Shell() -> View {
     rsx! {
         style { "{kit_theme}" }
         ToastHost {}
+        buffer::Keeper {}
         div { class: match DRAG.get() { Some((Edge::Output, ..)) => "ide dragging rows", Some(_) => "ide dragging", None => "ide" },
             style: {
                 let [l, r, o] = panels();

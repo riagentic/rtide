@@ -1,4 +1,5 @@
 //! The middle: the editor over the output of the last job.
+use super::buffer::TroubleBar;
 use super::{BUF, JOB, NEW_PROJECT, PROJ, save, stop_job};
 use crate::edit;
 use crate::highlight::{self, Lang};
@@ -222,6 +223,7 @@ fn Editor() -> View {
                         Button { size: Size::Sm, variant: Variant::Ghost, "aria-label": "Close find", onclick: |_| FIND.set(None), "✕" }
                     }
                 }
+                TroubleBar {}
                 if let Some(e) = error.get() {
                     Alert { tone: Tone::Warn, title: rsx! { "Can't open this file" }, "{e}" }
                 } else {

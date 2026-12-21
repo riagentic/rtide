@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The editor saves by itself: after a pause in typing and when the window closes. A file another
+  program changed is never overwritten without asking, and text that can't be saved stays open.
+
 ## v0.1.17 — 2026-12-20
 
 First public release.

@@ -214,6 +214,24 @@ pub fn read_text(path: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "This file isn't text.".into())
 }
 
+/// How a file compares with the text last read from it or written to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Disk {
+    Same,
+    Changed,
+    Gone,
+}
+
+/// A file that can't be read counts as the same: writing it says why.
+pub fn on_disk(path: &str, saved: &str) -> Disk {
+    match std::fs::read(path) {
+        Ok(b) if b == saved.as_bytes() => Disk::Same,
+        Ok(_) => Disk::Changed,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Disk::Gone,
+        Err(_) => Disk::Same,
+    }
+}
+
 pub fn write_text(path: &str, text: &str) -> Result<(), String> {
     aio::paths::write_atomic(Path::new(path), text.as_bytes(), false).map_err(|e| e.to_string())
 }
