@@ -51,6 +51,8 @@ pub static JOB: Global<Job> = Global::new(Job::default);
 /// What the last job on the project found wrong, its paths full.
 pub static PROBLEMS: Global<Vec<Problem>> = Global::new(Vec::new);
 static STOP: Global<Option<tokio::task::AbortHandle>> = Global::new(|| None);
+/// Where the running program's input goes, while it takes any.
+pub static INPUT: Global<Option<tokio::sync::mpsc::UnboundedSender<Option<String>>>> = Global::new(|| None);
 pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
 pub static SCANNING: Global<bool> = Global::new(|| false);
 pub static PROJ: Global<Proj> = Global::new(Proj::default);
@@ -131,8 +133,9 @@ pub fn refresh() {
     PROJ.set(Proj { root, entries, targets, user_bazelrc, module });
 }
 
-/// Starts a job, its output in the panel. `then` runs once it ends.
-pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, then: fn()) {
+/// Starts a job, its output in the panel; `reads`: the person types its input
+/// there. `then` runs once it ends.
+pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, reads: bool, then: fn()) {
     if JOB.with_untracked(|j| j.running) {
         toast("Something is running: stop it first.", Tone::Warn);
         return;
@@ -146,7 +149,9 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
     let start = Instant::now();
     let shown = format!("$ {program} {}", args.iter().map(|a| if a.contains(' ') || a.contains('\n') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" "));
     JOB.set(Job { label, cwd: cwd.clone(), running: true, lines: vec![(shown, false)], ..Job::default() });
-    let (mut rx, abort) = sys::spawn_job(program.into(), args, cwd, sys::path_env(&sys::home()));
+    let (input, typed) = tokio::sync::mpsc::unbounded_channel();
+    let (mut rx, abort) = sys::spawn_job(program.into(), args, cwd, sys::path_env(&sys::home()), reads.then_some(typed));
+    INPUT.update(|i| *i = reads.then_some(input));
     STOP.update(|s| *s = Some(abort));
     spawn_forever(async move {
         let mut ended = None;
@@ -172,6 +177,7 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
             });
         }
         STOP.update(|s| *s = None);
+        INPUT.update(|i| *i = None);
         JOB.update(|j| {
             j.running = false;
             j.secs = start.elapsed().as_secs_f64();
@@ -183,6 +189,19 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
         }
         then();
     });
+}
+
+/// A line for the running program, shown in its output; `None`: no more come.
+pub fn give(line: Option<String>) {
+    let Some(input) = INPUT.get_untracked() else { return };
+    let last = line.is_none();
+    let shown = line.as_ref().map_or("(end of input)".to_string(), |l| format!("> {l}"));
+    if input.send(line).is_ok() {
+        JOB.update(|j| j.lines.push((shown, false)));
+    }
+    if last {
+        INPUT.update(|i| *i = None);
+    }
 }
 
 pub fn stop_job() {
@@ -225,10 +244,12 @@ pub fn act_on(action: Action) {
         toast("This file isn't saved yet: choose what to do with it first.", Tone::Warn);
         return;
     }
-    match project::bazel_args(action, target.as_deref()) {
+    let own = untrack(ide).args.get(&root).map_or(Ok(vec![]), |a| project::words(a));
+    let starts = matches!(action, Action::Run | Action::Debug);
+    match own.and_then(|own| project::bazel_args(action, target.as_deref(), &own)) {
         Ok(args) => {
             let what = target.filter(|_| matches!(action, Action::Run | Action::Debug | Action::Check)).map(|t| format!(" {t}")).unwrap_or_default();
-            run_job(format!("{}{what}", action.label()), "bazel", args, root, refresh);
+            run_job(format!("{}{what}", action.label()), "bazel", args, root, starts, refresh);
         }
         Err(e) => toast(e, Tone::Warn),
     }
@@ -236,7 +257,7 @@ pub fn act_on(action: Action) {
 
 /// Runs a Rattle fix (a `sh` script), then probes again.
 pub fn run_fix(label: String, script: String) {
-    run_job(label, "sh", vec!["-c".into(), crate::doctor::shell(&script)], sys::home(), scan);
+    run_job(label, "sh", vec!["-c".into(), crate::doctor::shell(&script)], sys::home(), false, scan);
 }
 
 /// Rescans when a build runs or the compiler or build changed since the last scan.
@@ -512,7 +533,7 @@ mod tests {
     #[test]
     fn a_job_streams_its_output_and_ends() {
         let mut ui = TestUi::new(App);
-        ui.run(|| run_job("Echo".into(), "sh", vec!["-c".into(), "echo one; echo two >&2; exit 3".into()], "/".into(), || {}));
+        ui.run(|| run_job("Echo".into(), "sh", vec!["-c".into(), "echo one; echo two >&2; exit 3".into()], "/".into(), false, || {}));
         ui.until("the job to end", || !JOB.get_untracked().running);
         let j = ui.read(&JOB);
         // stdout and stderr are two pipes: their lines keep no order between them.
@@ -524,9 +545,24 @@ mod tests {
     }
 
     #[test]
+    fn a_job_reads_what_is_typed_until_its_end() {
+        let mut ui = TestUi::new(App);
+        ui.run(|| run_job("Ask".into(), "sh", vec!["-c".into(), "read a; echo \"hi $a\"; cat; echo bye".into()], "/".into(), true, || {}));
+        ui.type_text("jobInput", "Ann");
+        ui.press("jobInput", "Enter");
+        ui.until("the answer", || JOB.with_untracked(|j| j.lines.iter().any(|(l, _)| l == "hi Ann")));
+        assert_eq!(ui.value("jobInput"), "", "ready for the next line");
+        ui.click("endInput");
+        ui.until("the job to end", || !JOB.get_untracked().running);
+        let lines: Vec<String> = ui.read(&JOB).lines.into_iter().skip(1).map(|(l, _)| l).collect();
+        assert_eq!(lines, ["> Ann", "hi Ann", "(end of input)", "bye"]);
+        assert!(ui.absent("jobInput"));
+    }
+
+    #[test]
     fn a_stopped_job_says_so() {
         let mut ui = TestUi::new(App);
-        ui.run(|| run_job("Sleep".into(), "sleep", vec!["30".into()], "/".into(), || {}));
+        ui.run(|| run_job("Sleep".into(), "sleep", vec!["30".into()], "/".into(), false, || {}));
         assert!(ui.read(&JOB).running);
         ui.run(stop_job);
         ui.until("the job to end", || !JOB.get_untracked().running);

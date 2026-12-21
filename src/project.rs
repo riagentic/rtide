@@ -286,18 +286,44 @@ impl Action {
     }
 }
 
-/// Bazel's arguments for an action on `target` (a label, for Run, Debug and Check).
-pub fn bazel_args(action: Action, target: Option<&str>) -> Result<Vec<String>, String> {
+/// The arguments in a typed line, as a shell splits them: quotes keep spaces,
+/// a backslash the next character; nothing is expanded.
+pub fn words(typed: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut word, mut quote) = (vec![], None::<String>, None);
+    let mut chars = typed.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None | Some('"'), '\\') => word.get_or_insert_default().push(chars.next().ok_or("The arguments end in a lone \\.")?),
+            (None, c) if c.is_whitespace() => out.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err("The arguments have a quote that never closes.".into());
+    }
+    out.extend(word);
+    Ok(out)
+}
+
+/// Bazel's arguments for an action on `target` (a label, for Run, Debug and
+/// Check); `args` are the program's own, for Run and Debug.
+pub fn bazel_args(action: Action, target: Option<&str>, args: &[String]) -> Result<Vec<String>, String> {
     let plain = ["--color=no", "--curses=no"];
     let with = |verb: &str, rest: &[&str]| {
         std::iter::once(verb).chain(plain).chain(rest.iter().copied()).map(String::from).collect::<Vec<_>>()
     };
     let aim = || target.ok_or_else(|| "This project has no rattle_binary to aim at.".to_string());
+    let own = || (!args.is_empty()).then(|| "--".to_string()).into_iter().chain(args.iter().cloned());
     Ok(match action {
-        Action::Run => with("run", &[aim()?]),
+        Action::Run => with("run", &[aim()?]).into_iter().chain(own()).collect(),
         // The backtrace only if it stopped (a crash): `bt` on an ended program fails
         // the batch. gdb exits with the program's code.
-        Action::Debug => with("run", &[r#"--run_under=gdb -q -batch -return-child-result -ex run -ex "python gdb.selected_inferior().pid and gdb.execute('bt')""#, aim()?]),
+        Action::Debug => with("run", &[r#"--run_under=gdb -q -batch -return-child-result -ex run -ex "python gdb.selected_inferior().pid and gdb.execute('bt')" --args"#, aim()?]).into_iter().chain(own()).collect(),
         Action::Test => with("test", &["//..."]),
         Action::Build => with("build", &["//..."]),
         Action::Check => with("run", &[&format!("{}.dev", aim()?)]),
@@ -416,12 +442,24 @@ mod tests {
     }
 
     #[test]
+    fn typed_arguments_split_as_a_shells() {
+        let got = |t: &str| words(t).unwrap();
+        assert_eq!(got(r#"  -n 3 "two words" it\'s '' a"b c"d '\' "#), ["-n", "3", "two words", "it's", "", "ab cd", "\\"]);
+        assert!(got("  ").is_empty());
+        assert!(words("\"open").is_err() && words("end\\").is_err());
+        let own = got("a 'b c'");
+        assert_eq!(bazel_args(Action::Run, Some("//:d"), &own).unwrap()[3..], ["//:d", "--", "a", "b c"]);
+        assert_eq!(bazel_args(Action::Debug, Some("//:d"), &own).unwrap()[4..], ["//:d", "--", "a", "b c"]);
+        assert_eq!(bazel_args(Action::Test, None, &own).unwrap().last().unwrap(), "//...");
+    }
+
+    #[test]
     fn commands_per_action() {
-        assert_eq!(bazel_args(Action::Run, Some("//:demo")).unwrap(), ["run", "--color=no", "--curses=no", "//:demo"]);
-        assert_eq!(bazel_args(Action::Check, Some("//:demo")).unwrap().last().unwrap(), "//:demo.dev");
-        assert_eq!(bazel_args(Action::Test, None).unwrap()[0], "test");
-        assert!(bazel_args(Action::Debug, Some("//:d")).unwrap()[3].starts_with("--run_under=gdb"));
-        assert!(bazel_args(Action::Run, None).is_err());
-        assert_eq!(bazel_args(Action::Clean, None).unwrap(), ["clean"]);
+        assert_eq!(bazel_args(Action::Run, Some("//:demo"), &[]).unwrap(), ["run", "--color=no", "--curses=no", "//:demo"]);
+        assert_eq!(bazel_args(Action::Check, Some("//:demo"), &[]).unwrap().last().unwrap(), "//:demo.dev");
+        assert_eq!(bazel_args(Action::Test, None, &[]).unwrap()[0], "test");
+        assert!(bazel_args(Action::Debug, Some("//:d"), &[]).unwrap()[3].starts_with("--run_under=gdb"));
+        assert!(bazel_args(Action::Run, None, &[]).is_err());
+        assert_eq!(bazel_args(Action::Clean, None, &[]).unwrap(), ["clean"]);
     }
 }

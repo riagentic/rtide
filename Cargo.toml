@@ -23,7 +23,7 @@ publish.workspace = true
 [dependencies]
 aio.workspace = true
 # The channel a job's output comes over to the window.
-tokio = { version = "1", features = ["sync", "rt", "time"] }
+tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
 
 # `aio::testing` for the tests alone: the app's own builds leave it out.
 [dev-dependencies]

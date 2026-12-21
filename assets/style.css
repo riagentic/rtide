@@ -139,6 +139,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .log .row.err > :first-child { color: var(--bad); }
 .log .row.warn > :first-child { color: var(--warn); }
 .count { margin-left: 5px; padding: 0 5px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 10px; }
+.findbar.input { border-top: 1px solid var(--line); border-bottom: 0; }
 .line .place { border: 0; padding: 0; background: transparent; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; user-select: text; }
 
 /* The right panel. */

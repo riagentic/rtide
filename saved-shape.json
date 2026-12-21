@@ -1,6 +1,7 @@
 {
   "ide": {
     "fields": {
+      "args": {},
       "compiler": "string",
       "current": "null",
       "expanded": [],
@@ -30,6 +31,7 @@
       "set_rattle_home",
       "set_projects_dir",
       "pick_target",
+      "set_args",
       "set_mode",
       "set_theme",
       "set_compiler",

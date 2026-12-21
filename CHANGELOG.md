@@ -10,6 +10,7 @@
 - Ctrl+P opens a file by its name, Ctrl+G goes to a line.
 - Ctrl+H replaces in the open file, one by one or all; Ctrl+Z takes it back.
 - The find box keeps every letter typed in it.
+- Run and Debug start the program with the project's arguments, and take its input under the output.
 - Lines with errors and warnings are marked in the editor, and Problems lists them all.
 
 ## v0.1.17 — 2026-12-20

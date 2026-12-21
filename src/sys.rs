@@ -330,6 +330,25 @@ pub fn create_project(parent: &str, name: &str, rattle: &str) -> Result<String, 
     Ok(dir.to_string_lossy().into_owned())
 }
 
+/// Runs `job`, its input written as it comes, to its end.
+async fn feed(job: aio::process::Command, mut input: tokio::sync::mpsc::UnboundedReceiver<Option<String>>) -> std::io::Result<std::process::ExitStatus> {
+    let mut child = job.stdin().spawn()?;
+    let mut open = true;
+    loop {
+        tokio::select! {
+            line = input.recv(), if open => match line.flatten() {
+                // Refused: it no longer reads, or ended; its exit says the rest.
+                Some(l) => _ = child.send(format!("{l}\n")),
+                None => {
+                    child.close_stdin();
+                    open = false;
+                }
+            },
+            ended = child.wait() => return ended,
+        }
+    }
+}
+
 /// What a running job says.
 #[derive(Debug)]
 pub enum Msg {
@@ -347,20 +366,31 @@ fn job_args(program: &str, args: &[String]) -> Vec<String> {
     unset.chain(["nice", "-n", "10", program].map(String::from)).chain(args.iter().cloned()).collect()
 }
 
-pub fn spawn_job(program: String, args: Vec<String>, cwd: String, path: String) -> (tokio::sync::mpsc::UnboundedReceiver<Msg>, tokio::task::AbortHandle) {
+///
+/// `input` gives it lines typed for it, then (`None`) their end; without it
+/// the program reads nothing.
+pub fn spawn_job(
+    program: String,
+    args: Vec<String>,
+    cwd: String,
+    path: String,
+    input: Option<tokio::sync::mpsc::UnboundedReceiver<Option<String>>>,
+) -> (tokio::sync::mpsc::UnboundedReceiver<Msg>, tokio::task::AbortHandle) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let task = aio::rt().spawn(async move {
         let lines = tx.clone();
-        let ran = aio::process::Command::new("env")
+        let job = aio::process::Command::new("env")
             .args(job_args(&program, &args))
             .cwd(&cwd)
             .env("PATH", &path)
-            .on_line(move |l, s| _ = lines.send(Msg::Line(l.to_string(), matches!(s, aio::process::Stream::Stderr))))
-            .run(None)
-            .await;
+            .on_line(move |l, s| _ = lines.send(Msg::Line(l.to_string(), matches!(s, aio::process::Stream::Stderr))));
+        let ran = match input {
+            None => job.run(None).await.map(|o| o.status),
+            Some(input) => feed(job, input).await,
+        };
         let done = match ran {
-            Ok(o) if o.status.success() => ("Finished".to_string(), true),
-            Ok(o) => (o.status.code().map_or_else(|| "Stopped".to_string(), |c| format!("Failed (exit code {c})")), false),
+            Ok(s) if s.success() => ("Finished".to_string(), true),
+            Ok(s) => (s.code().map_or_else(|| "Stopped".to_string(), |c| format!("Failed (exit code {c})")), false),
             Err(e) => (format!("Couldn't start {program}: {e}"), false),
         };
         _ = tx.send(Msg::Done(done.0, done.1));

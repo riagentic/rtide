@@ -16,7 +16,7 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 | Left: **Files** | the open project's file tree; ＋ new file, ↻ refresh, ↗ show in the file manager; F2 renames, Delete moves to the trash |
 | Left: **Search** | every line of the project holding a text (Ctrl+Shift+F); capitals count only if you type one |
 | Middle | the editor (Rattle, AnTT and Bazel highlighting, auto-indent, completion, find) over the output of the last job; click an error's `file:line` to go there |
-| Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean; **Rattle compiler**: Prebuilt or Source; **Mode**: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program) |
+| Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean; **Rattle compiler**: Prebuilt or Source; **Arguments** for the program (its input is typed under the output); **Mode**: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program) |
 | Right: **Rattle** | what Rattle needs on this machine (CPU, gcc, git, curl, Rust, musl target, Bazelisk, the source, the compiler, gdb), with its version and location; each missing piece installs with one click, or **Fix all** |
 
 The editor saves by itself a second after you stop typing and when the window closes. If another

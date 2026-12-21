@@ -96,6 +96,8 @@ pub struct Ide {
     pub projects_dir: Option<String>,
     /// The binary Run aims at; `None`: the project's first.
     pub target: Option<String>,
+    /// What Run and Debug start each project's program with, as typed.
+    pub args: std::collections::BTreeMap<String, String>,
     /// The current project's open folders, relative to it.
     pub expanded: Vec<String>,
     /// How Run and Debug build.
@@ -137,6 +139,7 @@ impl Ide {
     /// Takes a project off the list; its files stay.
     pub fn remove_project(&mut self, path: String) {
         self.projects.retain(|p| *p != path);
+        self.args.remove(&path);
         if self.current.as_deref() == Some(&path) {
             self.current = None;
             self.open = None;
@@ -203,6 +206,18 @@ impl Ide {
         self.target = label;
     }
 
+    /// The open project's program arguments; empty: none.
+    pub fn set_args(&mut self, typed: String) -> aio::Result {
+        aio::ensure!(self.current.is_some(), "Open a project first.");
+        let p = self.current.clone().unwrap_or_default();
+        if typed.trim().is_empty() {
+            self.args.remove(&p);
+        } else {
+            self.args.insert(p, typed);
+        }
+        Ok(())
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
     }
@@ -265,6 +280,19 @@ mod tests {
         let s = h.state();
         assert_eq!((s.projects.clone(), s.current.clone(), s.left), (vec!["/p/one".to_string()], None, Left::Projects));
         assert!(h.show_left(Left::Files).is_err(), "no project, no files");
+    }
+
+    #[test]
+    fn each_project_keeps_its_arguments() {
+        let h = aio::Handle::<Ide>::memory();
+        assert!(h.set_args("x".into()).is_err());
+        h.add_project("/a".into()).unwrap();
+        h.set_args("--fast".into()).unwrap();
+        h.add_project("/b".into()).unwrap();
+        h.set_args(" ".into()).unwrap();
+        assert_eq!(h.state().args.iter().map(|(p, a)| (p.as_str(), a.as_str())).collect::<Vec<_>>(), [("/a", "--fast")]);
+        h.remove_project("/a".into()).unwrap();
+        assert!(h.state().args.is_empty());
     }
 
     #[test]

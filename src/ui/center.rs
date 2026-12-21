@@ -1,6 +1,6 @@
 //! The middle: the editor over the output of the last job.
 use super::buffer::TroubleBar;
-use super::{BUF, JOB, NEW_PROJECT, PROBLEMS, PROJ, load, save, stop_job};
+use super::{BUF, INPUT, JOB, NEW_PROJECT, PROBLEMS, PROJ, give, load, save, stop_job};
 use crate::edit;
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
@@ -477,6 +477,7 @@ fn Output() -> View {
         })
     });
     let running = memo(|| JOB.with(|j| j.running));
+    let reads = memo(|| INPUT.with(Option::is_some));
     rsx! {
         if !collapsed.get() {
             div { class: "drag row", "data-t": "dragOutput", "aria-hidden": "true",
@@ -512,7 +513,26 @@ fn Output() -> View {
                         LogLine { key: "{dropped.get() + i}", text: l, err, last: i + 1 == lines.with(Vec::len) }
                     }
                 }
+                if reads.get() { JobInput {} }
             }
+        }
+    }
+}
+
+/// The running program's input, a line at a time.
+#[component]
+fn JobInput() -> View {
+    let line = signal(String::new);
+    let send = move || {
+        give(Some(line.get_untracked()));
+        line.set(String::new());
+    };
+    rsx! {
+        div { class: "findbar input",
+            input { "data-t": "jobInput", "aria-label": "Input for the program", placeholder: "Type for the program (Enter: send)", value: line.get(),
+                oninput: move |e| line.set(e.value()),
+                onkeydown: move |e| if e.key().to_string() == "Enter" { e.prevent_default(); send(); } }
+            Button { "data-t": "endInput", size: Size::Sm, variant: Variant::Ghost, title: "No more input (Ctrl+D in a terminal)", onclick: |_| give(None), "End input" }
         }
     }
 }
@@ -592,7 +612,7 @@ mod tests {
         ui.run(move || _ = act!(add_project(r)));
         let say = "echo 'error: nothing named `bad`'; echo ' --> src/main.rt:201:13'; echo ' --> src/none.rt:1:1'";
         let r = root.clone();
-        ui.run(move || run_job("Build".into(), "sh", vec!["-c".into(), say.into()], r, || {}));
+        ui.run(move || run_job("Build".into(), "sh", vec!["-c".into(), say.into()], r, false, || {}));
         ui.until("the job to end", || !JOB.get_untracked().running);
         ui.settle();
         assert_eq!(ui.count("[data-t=place]"), 1, "only a file that is there");

@@ -48,6 +48,8 @@ fn ProjectPanel() -> View {
     });
     let mode = part(|c| &c.mode);
     let compiler = part(|c| &c.compiler);
+    let all_args = part(|c| &c.args);
+    let args = memo(move || current.with(|c| c.as_ref().and_then(|c| all_args.with(|a| a.get(c).cloned())).unwrap_or_default()));
     let no_mode = memo(move || {
         let m = mode.get();
         let aimed = target.with(|_| bins.with(|_| aim()));
@@ -116,6 +118,11 @@ fn ProjectPanel() -> View {
                         p { "BUILD.bazel has no {project::in_mode(&a, mode.get())}. Add gives this binary its unproved and release builds." }
                         Button { "data-t": "addModes", size: Size::Sm, onclick: move |_| add_modes(a.clone()), "Add them" }
                     }
+                }
+                div { class: "mode",
+                    label { r#for: "args", "Arguments" }
+                    input { id: "args", class: "query grow", "data-t": "args", placeholder: "for Run and Debug", spellcheck: "false", value: args.get(),
+                        oninput: |e| _ = act!(set_args(e.value())) }
                 }
                 div { class: "actions",
                     Button { "data-t": "run", class: "wide", variant: Variant::Primary, disabled: disabled(Action::Run), onclick: |_| act_on(Action::Run), "▶  Run" }
