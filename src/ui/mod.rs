@@ -13,6 +13,7 @@ mod center;
 mod left;
 mod right;
 
+use crate::edit::{self, Problem};
 use buffer::{BUF, Buffer, load, save};
 
 /// The job the buttons started: one at a time.
@@ -46,6 +47,8 @@ pub struct Proj {
 const MAX_LINES: usize = 5000;
 
 pub static JOB: Global<Job> = Global::new(Job::default);
+/// What the last job on the project found wrong, its paths full.
+pub static PROBLEMS: Global<Vec<Problem>> = Global::new(Vec::new);
 static STOP: Global<Option<tokio::task::AbortHandle>> = Global::new(|| None);
 pub static FACTS: Global<Option<Facts>> = Global::new(|| None);
 pub static SCANNING: Global<bool> = Global::new(|| false);
@@ -134,6 +137,11 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
         return;
     }
     save();
+    // A Rattle fix says nothing about the project's code.
+    let ours = untrack(ide).projects.contains(&cwd).then(|| cwd.clone());
+    if ours.is_some() {
+        PROBLEMS.set(vec![]);
+    }
     let start = Instant::now();
     let shown = format!("$ {program} {}", args.iter().map(|a| if a.contains(' ') || a.contains('\n') { format!("'{a}'") } else { a.clone() }).collect::<Vec<_>>().join(" "));
     JOB.set(Job { label, cwd: cwd.clone(), running: true, lines: vec![(shown, false)], ..Job::default() });
@@ -168,6 +176,10 @@ pub fn run_job(label: String, program: &str, args: Vec<String>, cwd: String, the
             j.secs = start.elapsed().as_secs_f64();
             j.outcome = Some(ended.unwrap_or_else(|| ("Stopped".into(), false)));
         });
+        if let Some(root) = ours {
+            let found = JOB.with_untracked(|j| edit::problems(j.lines.iter().map(|(l, _)| l.as_str())));
+            PROBLEMS.set(found.into_iter().filter_map(|p| Some(Problem { path: sys::project_file(&root, &p.path)?, ..p })).collect());
+        }
         then();
     });
 }

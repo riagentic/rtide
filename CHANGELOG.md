@@ -5,6 +5,7 @@
 - The editor saves by itself: after a pause in typing and when the window closes. A file another
   program changed is never overwritten without asking, and text that can't be saved stays open.
 - A compile error's `file:line:col` in the output is a link to that place in the editor.
+- Lines with errors and warnings are marked in the editor, and Problems lists them all.
 
 ## v0.1.17 — 2026-12-20
 

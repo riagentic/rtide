@@ -122,6 +122,11 @@ code { font-family: var(--mono); font-size: 12px; }
 .line.err { color: var(--bad); }
 .line.warn { color: var(--warn); }
 .line.dim { color: var(--soft); }
+.log .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-radius: 5px; padding: 2px 6px; background: transparent; font: inherit; color: var(--ink); cursor: pointer; }
+.log .row:hover { background: var(--hover); }
+.log .row.err > :first-child { color: var(--bad); }
+.log .row.warn > :first-child { color: var(--warn); }
+.count { margin-left: 5px; padding: 0 5px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 10px; }
 .line .place { border: 0; padding: 0; background: transparent; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; user-select: text; }
 
 /* The right panel. */

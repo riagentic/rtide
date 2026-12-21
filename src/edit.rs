@@ -128,6 +128,56 @@ pub fn place(text: &str) -> Option<Place> {
     })
 }
 
+/// One error or warning of a job's output, at a place in a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    /// As the output spells it.
+    pub path: String,
+    pub line: usize,
+    pub col: usize,
+    pub error: bool,
+    pub message: String,
+}
+
+/// The problems a job's output lists, each once: Rattle's (a message, its
+/// place on the next line) and Bazel's own (`ERROR: file:1:2: …`), but not
+/// Bazel's report that a step failed, which only repeats that they are there.
+pub fn problems<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Problem> {
+    let mut out: Vec<Problem> = vec![];
+    let mut said: Option<(bool, String)> = None;
+    for l in lines {
+        let of = |word: &str| l.strip_prefix(word).filter(|r| r.starts_with([':', '['])).and_then(|r| r.split_once(": ")).map(|(_, m)| m.to_string());
+        let headline = of("error").map(|m| (true, m)).or_else(|| of("warning").map(|m| (false, m)));
+        if headline.is_some() {
+            said = headline;
+            continue;
+        }
+        let Some(p) = place(l) else { continue };
+        let found = match l.trim_start() {
+            t if t.starts_with("--> ") => said.take(),
+            t if t.starts_with("::: ") => None,
+            t => Some((t.starts_with("ERROR"), l[p.to..].trim_start_matches([':', ' ']).to_string())).filter(|(_, m)| !m.contains(" failed: (")),
+        };
+        if let Some((error, message)) = found {
+            let p = Problem { path: p.path, line: p.line, col: p.col, error, message };
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Where line `line` (from 1) of `old` is in `new`, after one edit: below
+/// the edit it moves with the lines added or removed.
+pub fn moved_line(old: &str, new: &str, line: usize) -> usize {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), new.split('\n').collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let room = a.len().min(b.len()) - same;
+    let tail = a.iter().rev().zip(b.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+    if line > a.len() - tail { line + b.len() - a.len() } else { line.min(b.len()) }
+}
+
 /// The byte offset of a line and column (from 1, in characters), at the
 /// nearest place `text` has.
 pub fn offset(text: &str, line: usize, col: usize) -> usize {
@@ -195,6 +245,32 @@ mod tests {
         for no in ["", "error: expected `u32`", "2 |     let x: u32 = 1;", "ERROR: Build did NOT complete", " --> :1:2", " --> a.rt:9", "at 10:20:30"] {
             assert_eq!(got(no), None, "{no}");
         }
+    }
+
+    #[test]
+    fn the_output_lists_each_problem_once() {
+        let out = "error: expected `u32`, found `&str`\n --> src/main.rt:2:18\n  |\n2 | let x\n\nwarning: unused\n --> src/main.rt:3:5\n\
+                   ERROR: /p/BUILD.bazel:3:14: Running the bodies step of //:x failed: (Exit 1): rattle failed\n\
+                   error: expected `u32`, found `&str`\n --> src/main.rt:2:18\nERROR: /p/BUILD.bazel:9:1: no such target\n\
+                   ERROR: Build did NOT complete successfully\nerror[E1]: odd\n --> a.rt:1:1\n ::: b.rt:1:1";
+        let got: Vec<_> = problems(out.lines()).into_iter().map(|p| (p.path, p.line, p.col, p.error, p.message)).collect();
+        let is = |p: &str, l, c, e, m: &str| (p.to_string(), l, c, e, m.to_string());
+        assert_eq!(got, [
+            is("src/main.rt", 2, 18, true, "expected `u32`, found `&str`"),
+            is("src/main.rt", 3, 5, false, "unused"),
+            is("/p/BUILD.bazel", 9, 1, true, "no such target"),
+            is("a.rt", 1, 1, true, "odd"),
+        ]);
+    }
+
+    #[test]
+    fn a_mark_moves_with_its_line() {
+        assert_eq!(moved_line("a\nb\nc", "a\nx\nb\nc", 3), 4, "a line added above");
+        assert_eq!(moved_line("a\nb\nc", "a\nc", 3), 2, "one removed above");
+        assert_eq!(moved_line("a\nb\nc", "a\nb\nc\nd", 2), 2, "added below");
+        assert_eq!(moved_line("a\nb\nc", "a\nbb\nc", 2), 2, "edited in place");
+        assert_eq!(moved_line("a\na\na", "a\na\na\na", 1), 1);
+        assert_eq!(moved_line("a\nb", "", 2), 1);
     }
 
     #[test]

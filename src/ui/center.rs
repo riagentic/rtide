@@ -1,6 +1,6 @@
 //! The middle: the editor over the output of the last job.
 use super::buffer::TroubleBar;
-use super::{BUF, JOB, NEW_PROJECT, PROJ, load, save, stop_job};
+use super::{BUF, JOB, NEW_PROJECT, PROBLEMS, PROJ, load, save, stop_job};
 use crate::edit;
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
@@ -27,6 +27,28 @@ struct Comp {
 static COMP: Global<Option<Comp>> = Global::new(|| None);
 /// The find bar's query, while it is open.
 static FIND: Global<Option<String>> = Global::new(|| None);
+
+/// The editor's new text; the marks under the edit move with their lines.
+fn typed(text: String) {
+    let (path, old) = BUF.with_untracked(|b| (b.path.clone(), b.text.clone()));
+    if PROBLEMS.with_untracked(|all| all.iter().any(|p| p.path == path)) {
+        PROBLEMS.update(|all| {
+            for p in all.iter_mut().filter(|p| p.path == path) {
+                p.line = edit::moved_line(&old, &text, p.line);
+            }
+        });
+    }
+    BUF.update(|b| b.text = text);
+}
+
+/// What the panel under the editor shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Below {
+    Output,
+    Problems,
+}
+
+static BELOW: Global<Below> = Global::new(|| Below::Output);
 
 /// The caret's place in the window, under its line: the field draws its
 /// text in a monospaced font, so line and column give it.
@@ -206,9 +228,16 @@ fn Editor() -> View {
         path.with(|p| p.strip_prefix(&format!("{root}/")).unwrap_or(p).to_string())
     });
     let find = memo(|| FIND.get());
+    let here = memo(move || path.with(|p| PROBLEMS.with(|all| all.iter().filter(|x| x.path == *p && x.line > 0).cloned().collect::<Vec<_>>())));
     let marks = memo(move || {
         let q = find.get().unwrap_or_default();
-        text.with(|t| edit::lines_with(t, &q).into_iter().map(|l| (l, "found".to_string())).collect::<Vec<_>>())
+        let found = text.with(|t| edit::lines_with(t, &q)).into_iter().map(|l| (l, "found".to_string()));
+        // A line has one mark: an error's before a warning's.
+        let mut wrong = std::collections::BTreeMap::new();
+        for p in here.get() {
+            *wrong.entry(p.line - 1).or_insert(false) |= p.error;
+        }
+        found.chain(wrong.into_iter().map(|(l, e)| (l, if e { "error" } else { "warning" }.to_string()))).collect::<Vec<_>>()
     });
     let comp = memo(|| COMP.get());
     let kind = memo(move || match lang.get() {
@@ -239,7 +268,7 @@ fn Editor() -> View {
                                 "Escape" => { e.prevent_default(); FIND.set(None); window::focus(FIELD); }
                                 _ => {}
                             } }
-                        span { class: "muted small", "data-t": "findCount", {format!("{} line(s)", marks.with(Vec::len))} }
+                        span { class: "muted small", "data-t": "findCount", {format!("{} line(s)", text.with(|t| edit::lines_with(t, &q).len()))} }
                         Button { size: Size::Sm, variant: Variant::Ghost, "aria-label": "Close find", onclick: |_| FIND.set(None), "✕" }
                     }
                 }
@@ -253,7 +282,7 @@ fn Editor() -> View {
                         "data-aio-prevent": "Enter }",
                         onkeydown: on_key,
                         oninput: |v: String| {
-                            BUF.update(|b| b.text = v);
+                            typed(v);
                             _ = spawn(complete(false));
                         } }
                     if let Some(c) = comp.get() {
@@ -281,7 +310,7 @@ fn Output() -> View {
         JOB.with(|j| match (&j.outcome, j.running) {
             (_, true) => ("run", format!("{} — running {:.0}s", j.label, j.secs)),
             (Some((s, ok)), _) => (if *ok { "ok" } else { "bad" }, format!("{} — {s} in {:.1}s", j.label, j.secs)),
-            _ => ("", "Output".to_string()),
+            _ => ("", String::new()),
         })
     });
     let running = memo(|| JOB.with(|j| j.running));
@@ -294,6 +323,15 @@ fn Output() -> View {
             header { class: "tabbar",
                 button { class: "icon-btn", "aria-label": "Show or hide the output", onclick: move |_| collapsed.set(!collapsed.get()),
                     if collapsed.get() { "▸" } else { "▾" } }
+                div { class: "switch", role: "tablist", "aria-label": "Panel",
+                    for (b, name) in [(Below::Output, "Output"), (Below::Problems, "Problems")] {
+                        button { key: "{name}", role: "tab", "aria-selected": BELOW.get() == b, "data-t": "below{name}",
+                            class: if BELOW.get() == b { "on" } else { "" },
+                            onclick: move |_| { BELOW.set(b); collapsed.set(false); },
+                            "{name}"
+                            if b == Below::Problems && PROBLEMS.with(|p| !p.is_empty()) { span { class: "count", {PROBLEMS.with(Vec::len).to_string()} } } }
+                    }
+                }
                 span { class: "state {head.get().0}" }
                 span { class: "file", "data-t": "outputTitle", "{head.get().1}" }
                 span { class: "grow" }
@@ -303,10 +341,39 @@ fn Output() -> View {
                 Button { "data-t": "clearOutput", size: Size::Sm, variant: Variant::Ghost, disabled: running.get(),
                     onclick: |_| JOB.update(|j| { j.lines.clear(); j.outcome = None; j.label.clear(); }), "Clear" }
             }
-            if !collapsed.get() {
+            if !collapsed.get() && BELOW.get() == Below::Problems {
+                Problems {}
+            } else if !collapsed.get() {
                 div { class: "log", "data-t": "log", role: "log",
                     for (i, (l, err)) in lines.get().into_iter().enumerate() {
                         LogLine { key: "{dropped.get() + i}", text: l, err, last: i + 1 == lines.with(Vec::len) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the last job found wrong: a click goes there.
+#[component]
+fn Problems() -> View {
+    let root = memo(|| PROJ.with(|p| p.root.clone()));
+    rsx! {
+        div { class: "log", "data-t": "problems",
+            if PROBLEMS.with(Vec::is_empty) {
+                p { class: "muted", "No problems. Build, Run or Test lists the errors it finds here." }
+            }
+            for (i, p) in PROBLEMS.get().into_iter().enumerate() {
+                {
+                    let r = root.get();
+                    let shown = p.path.strip_prefix(&format!("{r}/")).unwrap_or(&p.path).to_string();
+                    rsx! {
+                        button { key: "{i}", class: if p.error { "row err" } else { "row warn" }, "data-t": "problem",
+                            onclick: { let p = p.clone(); move |_| _ = spawn(go_to(r.clone(), p.path.clone(), p.line, p.col)) },
+                            span { "aria-label": if p.error { "Error" } else { "Warning" }, if p.error { "✗" } else { "⚠" } }
+                            span { class: "grow", "{p.message}" }
+                            span { class: "muted", "{shown}:{p.line}:{p.col}" }
+                        }
                     }
                 }
             }
@@ -369,6 +436,7 @@ mod tests {
         assert_eq!(ui.text("place"), "src/main.rt:201:13");
         // The test page is as tall as its content: a small editor scrolls.
         ui.eval("document.head.insertAdjacentHTML('beforeend', '<style>.editor .code { max-height: 300px }</style>'); true");
+        assert_eq!(ui.count(".aio-code__line.error"), 0, "nothing open yet");
         ui.click("place");
         let want = text[..text.find("bad").unwrap()].encode_utf16().count() as u64;
         let caret = "(()=>{const t=document.querySelector('[data-t=code]');return t?[t.selectionStart,document.activeElement===t,(t.closest('.aio-code')||t).scrollTop>0]:null})()";
@@ -381,6 +449,13 @@ mod tests {
             got = ui.eval(caret).to_string();
         }
         assert_eq!(got, format!("[{want},true,true]"), "caret, focus, scrolled");
+        assert_eq!(ui.count(".aio-code__line.error"), 1);
+        ui.run(|| typed(format!("// new\n{}", BUF.with_untracked(|b| b.text.clone()))));
+        ui.click("belowProblems");
+        assert_eq!(ui.count("[data-t=problem]"), 1);
+        assert!(ui.text("problem").contains("nothing named `bad`") && ui.text("problem").contains("src/main.rt:202:13"), "{}", ui.text("problem"));
+        ui.click("problem");
+        ui.click("belowOutput");
         std::fs::remove_dir_all(d).unwrap();
     }
 }
