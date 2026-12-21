@@ -244,7 +244,7 @@ pub fn close_open() {
 }
 
 /// Opens `file` of the project in `root` with the caret at a line and column.
-async fn go_to(root: String, file: String, line: usize, col: usize) {
+pub async fn go_to(root: String, file: String, line: usize, col: usize) {
     if untrack(ide).current.as_deref() != Some(root.as_str()) {
         act!(select(root));
     }
@@ -285,6 +285,7 @@ fn on_key(e: KeyboardEvent) {
         _ if ctrl && code == "KeyW" => close_open(),
         _ if ctrl && code == "KeyN" => NEW_PROJECT.set(true),
         _ if ctrl && code == "Space" => _ = spawn(complete(true)),
+        _ if ctrl && m.shift() && code == "KeyF" => super::left::open_search(),
         _ if ctrl && code == "KeyF" => {
             FIND.update(|f| if f.is_none() { *f = Some(String::new()) });
             window::focus("[data-t=findQuery]");

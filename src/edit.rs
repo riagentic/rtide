@@ -92,6 +92,31 @@ pub fn find_next(text: &str, query: &str, from: usize) -> Option<(usize, usize)>
     Some((at, at + query.len()))
 }
 
+/// A place `query` is at: its line and column (from 1), and the line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub line: usize,
+    pub col: usize,
+    pub text: String,
+}
+
+/// Every line holding `query`, at its first place there. All small letters
+/// find capitals too (A to Z).
+pub fn hits(text: &str, query: &str) -> Vec<Hit> {
+    let any_case = !query.chars().any(char::is_uppercase);
+    let first = |l: &str| match any_case {
+        true => l.as_bytes().windows(query.len()).position(|w| w.eq_ignore_ascii_case(query.as_bytes())),
+        false => l.find(query),
+    };
+    if query.is_empty() {
+        return vec![];
+    }
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, l)| first(l).map(|at| Hit { line: i + 1, col: l[..at].chars().count() + 1, text: l.to_string() }))
+        .collect()
+}
+
 /// The lines (from 0) holding `query`, to mark them.
 pub fn lines_with(text: &str, query: &str) -> Vec<usize> {
     if query.is_empty() {
@@ -234,6 +259,16 @@ mod tests {
         assert_eq!(completions(t, "pri", &[], 8), ["println!", "print!"]);
         assert!(completions(t, "", &["fn"], 8).is_empty());
         assert_eq!(completions(t, "c", &["const", "continue", "crate"], 2).len(), 2);
+    }
+
+    #[test]
+    fn search_finds_lines_in_any_case_unless_asked() {
+        let t = "let Żx = Foo;\nfoo(foo)\nbar";
+        let got = |q: &str| hits(t, q).into_iter().map(|h| (h.line, h.col)).collect::<Vec<_>>();
+        assert_eq!(got("foo"), [(1, 10), (2, 1)]);
+        assert_eq!(got("Foo"), [(1, 10)]);
+        assert_eq!(got("Żx"), [(1, 5)]);
+        assert!(got("").is_empty() && got("zz").is_empty());
     }
 
     #[test]

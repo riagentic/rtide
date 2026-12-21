@@ -14,6 +14,7 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 |---|---|
 | Left: **Projects** | your Rattle projects; **＋ New** lays one out like `cargo new`, **Open…** adds an existing one |
 | Left: **Files** | the open project's file tree; ＋ new file, ↻ refresh, ↗ show in the file manager; F2 renames, Delete moves to the trash |
+| Left: **Search** | every line of the project holding a text (Ctrl+Shift+F); capitals count only if you type one |
 | Middle | the editor (Rattle, AnTT and Bazel highlighting, auto-indent, completion, find) over the output of the last job; click an error's `file:line` to go there |
 | Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean; **Rattle compiler**: Prebuilt or Source; **Mode**: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program) |
 | Right: **Rattle** | what Rattle needs on this machine (CPU, gcc, git, curl, Rust, musl target, Bazelisk, the source, the compiler, gdb), with its version and location; each missing piece installs with one click, or **Fix all** |
@@ -21,7 +22,7 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 The editor saves by itself a second after you stop typing and when the window closes. If another
 program changed or removed the file, it asks before anything is overwritten.
 
-Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, Ctrl+F find, Ctrl+/ comment, Ctrl+Space
+Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, Ctrl+F find, Ctrl+Shift+F search the project, Ctrl+/ comment, Ctrl+Space
 complete, Ctrl+W close the file, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
 bottom right switches the theme (system, light, dark). New projects share one Bazel cache
 (`~/.cache/rtide/bazel`), so only the first one proves Rattle's standard library.

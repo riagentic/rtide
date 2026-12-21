@@ -1,7 +1,8 @@
 //! The left sidebar: the project list, and the open project's files.
-use super::center::switch_to;
+use super::center::{go_to, switch_to};
 use super::{BUF, Buffer, NEW_PROJECT, PROJ, open_project, refresh, reveal, save};
 use crate::Left;
+use crate::edit::Hit;
 use crate::prelude::*;
 use crate::project::{self, Row};
 use crate::sys;
@@ -15,11 +16,12 @@ pub fn Sidebar() -> View {
     rsx! {
         aside { class: "side left",
             Tabs { class: "seg", label: "Sidebar",
-                value: Some(match tab.get() { Left::Projects => "projects", Left::Files => "files" }.to_string()),
-                onchange: |id: String| _ = act!(show_left(if id == "files" { Left::Files } else { Left::Projects })),
+                value: Some(match tab.get() { Left::Projects => "projects", Left::Files => "files", Left::Search => "search" }.to_string()),
+                onchange: |id: String| _ = act!(show_left(match id.as_str() { "files" => Left::Files, "search" => Left::Search, _ => Left::Projects })),
                 tabs: vec![
                     Tab::new("projects", "Projects", rsx! { Projects {} }),
                     if has.get() { Tab::new("files", "Files", rsx! { Files {} }) } else { Tab::new("files", "Files", rsx! {}).disabled() },
+                    if has.get() { Tab::new("search", "Search", rsx! { Search {} }) } else { Tab::new("search", "Search", rsx! {}).disabled() },
                 ],
             }
         }
@@ -70,6 +72,85 @@ fn ProjectRow(path: String) -> View {
             }
             button { class: "x", title: "Remove from the list (the files stay)", "aria-label": "Remove {name}",
                 onclick: move |_| _ = act!(remove_project(drop.clone())), "×" }
+        }
+    }
+}
+
+/// The query, and what it found in the project (`None`: not searched yet).
+static QUERY: Global<String> = Global::new(String::new);
+static FOUND: Global<Option<Vec<(String, Hit)>>> = Global::new(|| None);
+
+/// Ctrl+Shift+F: the Search tab, ready to type in.
+pub fn open_search() {
+    if untrack(ide).current.is_none() {
+        return toast("Open a project first.", Tone::Warn);
+    }
+    act!(show_left(Left::Search));
+    window::focus("[data-t=searchQuery]");
+}
+
+/// Searches the open project off the UI thread, once typing pauses.
+fn search(query: String) {
+    QUERY.set(query.clone());
+    spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let current = || QUERY.with_untracked(|q| *q == query);
+        if !current() {
+            return;
+        }
+        if query.is_empty() {
+            return FOUND.set(None);
+        }
+        // The disk is searched: the editor's text goes there first.
+        save();
+        let (root, q) = (PROJ.with_untracked(|p| p.root.clone()), query.clone());
+        let found = aio::rt().spawn_blocking(move || sys::search(&root, &q)).await;
+        if current() {
+            FOUND.set(found.ok());
+        }
+    });
+}
+
+#[component]
+fn Search() -> View {
+    let root = memo(|| PROJ.with(|p| p.root.clone()));
+    // Another project: its own results.
+    effect(move || {
+        root.with(|_| ());
+        search(QUERY.get_untracked());
+    });
+    let said = memo(|| {
+        FOUND.with(|f| match f {
+            None => String::new(),
+            Some(f) if f.is_empty() => "Nothing found.".into(),
+            Some(f) if f.len() == sys::MAX_HITS => format!("The first {} lines", f.len()),
+            Some(f) => format!("{} line(s)", f.len()),
+        })
+    });
+    rsx! {
+        div { class: "panel",
+            div { class: "bar",
+                input { class: "query grow", "data-t": "searchQuery", "aria-label": "Search the project", placeholder: "Search the project", value: QUERY.get(),
+                    oninput: |e| search(e.value()),
+                    onkeydown: |e: KeyboardEvent| if e.key().to_string() == "Enter" { search(QUERY.get_untracked()) } }
+            }
+            p { class: "muted small found", "data-t": "searchSaid", "{said}" }
+            ul { class: "tree hits",
+                for (i, (path, h)) in FOUND.get().unwrap_or_default().into_iter().enumerate() {
+                    {
+                        let (root, file) = (root.get(), format!("{}/{path}", root.get()));
+                        rsx! {
+                            li { key: "{i}",
+                                button { class: "node hit", title: "{path}:{h.line}", "data-t": "hit-{path}:{h.line}",
+                                    onclick: move |_| _ = spawn(go_to(root.clone(), file.clone(), h.line, h.col)),
+                                    span { class: "muted small", "{path}:{h.line}" }
+                                    code { {h.text.trim().chars().take(200).collect::<String>()} }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -267,5 +348,32 @@ fn NewFile(open: Signal<bool>) -> View {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::App;
+    use aio::testing::TestUi;
+
+    #[test]
+    fn search_lists_the_projects_lines_and_opens_one() {
+        let d = std::env::temp_dir().join(format!("rtide-find-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/a.rt"), "one\nlet needle = 1;\n").unwrap();
+        let root = d.to_string_lossy().into_owned();
+        let mut ui = TestUi::new(App);
+        ui.run(move || _ = act!(add_project(root)));
+        ui.run(open_search);
+        ui.type_text("searchQuery", "needle");
+        ui.until("the results", || FOUND.with_untracked(|f| f.as_ref().is_some_and(|f| f.len() == 1)));
+        assert_eq!(ui.text("searchSaid"), "1 line(s)");
+        ui.click("hit-src/a.rt:2");
+        ui.until("the file", || BUF.with_untracked(|b| b.path.ends_with("src/a.rt")));
+        ui.type_text("searchQuery", "needles");
+        ui.until("no results", || FOUND.with_untracked(|f| f.as_ref().is_some_and(Vec::is_empty)));
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -214,6 +214,21 @@ pub fn read_text(path: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "This file isn't text.".into())
 }
 
+/// Search results shown at most.
+pub const MAX_HITS: usize = 1000;
+
+/// Where `query` is in the project's text files: (path in it, place), at most
+/// [`MAX_HITS`]. Bazel's lock file is left out: nobody wrote it.
+pub fn search(root: &str, query: &str) -> Vec<(String, crate::edit::Hit)> {
+    list_tree(root)
+        .into_iter()
+        .filter(|(p, dir)| !dir && !p.ends_with("MODULE.bazel.lock"))
+        .filter_map(|(p, _)| Some((read_text(&format!("{root}/{p}")).ok()?, p)))
+        .flat_map(|(t, p)| crate::edit::hits(&t, query).into_iter().map(move |h| (p.clone(), h)))
+        .take(MAX_HITS)
+        .collect()
+}
+
 /// How a file compares with the text last read from it or written to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Disk {
@@ -420,6 +435,18 @@ mod tests {
         assert_eq!(read_text(&format!("{dir}/src/main.rt")).unwrap(), "fn main() {}\n");
         assert!(new_file(&format!("{dir}/src/a/b.rt")).is_ok());
         assert!(new_file(&format!("{dir}/src/a/b.rt")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn search_reads_the_projects_text_files() {
+        let d = scratch("search");
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/a.rt"), "one\nTwo\n").unwrap();
+        std::fs::write(d.join("x.bin"), [0xff, b't', b'w', b'o']).unwrap();
+        std::fs::write(d.join("MODULE.bazel.lock"), "two").unwrap();
+        let got = search(&d.to_string_lossy(), "two");
+        assert_eq!(got.iter().map(|(p, h)| (p.as_str(), h.line)).collect::<Vec<_>>(), [("src/a.rt", 2)]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

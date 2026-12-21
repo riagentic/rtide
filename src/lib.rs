@@ -22,6 +22,7 @@ pub enum Left {
     #[default]
     Projects,
     Files,
+    Search,
 }
 
 #[aio::data]
