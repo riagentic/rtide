@@ -137,19 +137,23 @@ fn Search() -> View {
             p { class: "muted small found", "data-t": "searchSaid", "{said}" }
             ul { class: "tree hits",
                 for (i, (path, h)) in FOUND.get().unwrap_or_default().into_iter().enumerate() {
-                    {
-                        let (root, file) = (root.get(), format!("{}/{path}", root.get()));
-                        rsx! {
-                            li { key: "{i}",
-                                button { class: "node hit", title: "{path}:{h.line}", "data-t": "hit-{path}:{h.line}",
-                                    onclick: move |_| _ = spawn(go_to(root.clone(), file.clone(), h.line, h.col)),
-                                    span { class: "muted small", "{path}:{h.line}" }
-                                    code { {h.text.trim().chars().take(200).collect::<String>()} }
-                                }
-                            }
-                        }
-                    }
+                    HitRow { key: "{i}", path, h }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn HitRow(path: String, h: Hit) -> View {
+    let root = PROJ.with_untracked(|p| p.root.clone());
+    let file = format!("{root}/{path}");
+    rsx! {
+        li {
+            button { class: "node hit", title: "{path}:{h.line}", "data-t": "hit-{path}:{h.line}",
+                onclick: move |_| _ = spawn(go_to(root.clone(), file.clone(), h.line, h.col)),
+                span { class: "muted small", "{path}:{h.line}" }
+                code { {h.text.trim().chars().take(200).collect::<String>()} }
             }
         }
     }

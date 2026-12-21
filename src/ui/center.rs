@@ -1,9 +1,10 @@
 //! The middle: the editor over the output of the last job.
 use super::buffer::TroubleBar;
 use super::{BUF, INPUT, JOB, NEW_PROJECT, ENDED, PROBLEMS, PROJ, TESTS, give, load, run_test, save, stop_job};
-use crate::edit;
+use crate::edit::{self, Problem};
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
+use crate::symbols::Test;
 use crate::sys;
 use aio::kit::{Alert, Button, CodeArea, EmptyState, Size, Tone, Variant, toast};
 use aio::ui::window;
@@ -213,8 +214,6 @@ async fn shown_again(file: &str) {
 fn FileTabs() -> View {
     let tabs = part(|c| &c.tabs);
     let open = part(|c| &c.open);
-    let dirty = memo(|| BUF.with(|b| b.dirty()));
-    let root = memo(|| PROJ.with(|p| p.root.clone()));
     // An open file from before there were tabs shows as one.
     let all = memo(move || {
         let mut all = tabs.get();
@@ -224,23 +223,28 @@ fn FileTabs() -> View {
     rsx! {
         div { class: "filetabs", role: "tablist", "aria-label": "Open files",
             for f in all.get() {
-                {
-                    let on = open.with(|o| o.as_deref() == Some(f.as_str()));
-                    let shown = f.strip_prefix(&format!("{}/", root.get())).unwrap_or(&f).to_string();
-                    let name = f.rsplit('/').next().unwrap_or(&f).to_string();
-                    let (show, middle, close) = (f.clone(), f.clone(), f.clone());
-                    rsx! {
-                        div { key: "{f}", class: if on { "filetab on" } else { "filetab" },
-                            onauxclick: move |e| if e.trigger_button() == Some(MouseButton::Auxiliary) { _ = spawn(close_tab(middle.clone())); },
-                            button { role: "tab", "aria-selected": on, title: "{shown}", "data-t": "tab-{shown}", onclick: move |_| _ = spawn(switch_to(show.clone())),
-                                "{name}"
-                                if on && dirty.get() { span { class: "dirty", title: "Unsaved changes", " ●" } }
-                            }
-                            button { class: "x", "aria-label": "Close {name}", title: "Close (Ctrl+W)", "data-t": "close-{shown}", onclick: move |_| _ = spawn(close_tab(close.clone())), "×" }
-                        }
-                    }
-                }
+                FileTab { key: "{f}", file: f }
             }
+        }
+    }
+}
+
+#[component]
+fn FileTab(file: String) -> View {
+    let open = part(|c| &c.open);
+    let dirty = memo(|| BUF.with(|b| b.dirty()));
+    let shown = file.strip_prefix(&format!("{}/", PROJ.with_untracked(|p| p.root.clone()))).unwrap_or(&file).to_string();
+    let name = file.rsplit('/').next().unwrap_or(&file).to_string();
+    let (show, middle, close) = (file.clone(), file.clone(), file.clone());
+    let on = memo(move || open.with(|o| o.as_deref() == Some(file.as_str())));
+    rsx! {
+        div { class: if on.get() { "filetab on" } else { "filetab" },
+            onauxclick: move |e| if e.trigger_button() == Some(MouseButton::Auxiliary) { _ = spawn(close_tab(middle.clone())); },
+            button { role: "tab", "aria-selected": on.get(), title: "{shown}", "data-t": "tab-{shown}", onclick: move |_| _ = spawn(switch_to(show.clone())),
+                "{name}"
+                if on.get() && dirty.get() { span { class: "dirty", title: "Unsaved changes", " ●" } }
+            }
+            button { class: "x", "aria-label": "Close {name}", title: "Close (Ctrl+W)", "data-t": "close-{shown}", onclick: move |_| _ = spawn(close_tab(close.clone())), "×" }
         }
     }
 }
@@ -549,33 +553,35 @@ fn Output() -> View {
 /// The project's tests and how each ended: ▶ runs one, its name goes to it.
 #[component]
 fn Tests() -> View {
-    let root = memo(|| PROJ.with(|p| p.root.clone()));
-    let running = memo(|| JOB.with(|j| j.running));
     rsx! {
         div { class: "log", "data-t": "tests",
             if TESTS.with(Vec::is_empty) {
                 p { class: "muted", "No tests. Put #[test] over a function, in a package with a rattle_test." }
             }
             for t in TESTS.get() {
-                {
-                    let (r, file) = (root.get(), format!("{}/{}", root.get(), t.path));
-                    let ended = ENDED.with(|e| e.get(&t.name).cloned());
-                    let (class, mark, said) = match &ended {
-                        None => ("row", "·", "Not run".to_string()),
-                        Some(None) => ("row ok", "✓", "Passed".to_string()),
-                        Some(Some(why)) => ("row err", "✗", why.clone()),
-                    };
-                    let (name, one) = (t.name.clone(), t.clone());
-                    rsx! {
-                        div { key: "{t.name}", class: "{class}", "data-t": "test-{name}",
-                            span { role: "img", "aria-label": "{said}", "{mark}" }
-                            button { class: "run", disabled: running.get(), title: "Run this test", "aria-label": "Run {name}", "data-t": "runTest-{name}", onclick: move |_| run_test(&one), "▶" }
-                            button { class: "grow", title: "Go to it", onclick: move |_| _ = spawn(go_to(r.clone(), file.clone(), t.line, t.col)), "{name}" }
-                            if class == "row err" { span { class: "muted", "{said}" } }
-                        }
-                    }
-                }
+                TestRow { key: "{t.name}", t }
             }
+        }
+    }
+}
+
+#[component]
+fn TestRow(t: Test) -> View {
+    let running = memo(|| JOB.with(|j| j.running));
+    let root = PROJ.with_untracked(|p| p.root.clone());
+    let (file, name, line, col) = (format!("{root}/{}", t.path), t.name.clone(), t.line, t.col);
+    let ended = { let name = name.clone(); memo(move || ENDED.with(|e| e.get(&name).cloned())) };
+    let look = memo(move || match ended.get() {
+        None => ("row", "·", "Not run".to_string()),
+        Some(None) => ("row ok", "✓", "Passed".to_string()),
+        Some(Some(why)) => ("row err", "✗", why),
+    });
+    rsx! {
+        div { class: look.get().0, "data-t": "test-{name}",
+            span { role: "img", "aria-label": look.get().2, {look.get().1} }
+            button { class: "run", disabled: running.get(), title: "Run this test", "aria-label": "Run {name}", "data-t": "runTest-{name}", onclick: move |_| run_test(&t), "▶" }
+            button { class: "grow", title: "Go to it", onclick: move |_| _ = spawn(go_to(root.clone(), file.clone(), line, col)), "{name}" }
+            if look.get().0 == "row err" { span { class: "muted", {look.get().2} } }
         }
     }
 }
@@ -601,26 +607,29 @@ fn JobInput() -> View {
 /// What the last job found wrong: a click goes there.
 #[component]
 fn Problems() -> View {
-    let root = memo(|| PROJ.with(|p| p.root.clone()));
     rsx! {
         div { class: "log", "data-t": "problems",
             if PROBLEMS.with(Vec::is_empty) {
                 p { class: "muted", "No problems. Build, Run or Test lists the errors it finds here." }
             }
             for (i, p) in PROBLEMS.get().into_iter().enumerate() {
-                {
-                    let r = root.get();
-                    let shown = p.path.strip_prefix(&format!("{r}/")).unwrap_or(&p.path).to_string();
-                    rsx! {
-                        button { key: "{i}", class: if p.error { "row err" } else { "row warn" }, "data-t": "problem",
-                            onclick: { let p = p.clone(); move |_| _ = spawn(go_to(r.clone(), p.path.clone(), p.line, p.col)) },
-                            span { "aria-label": if p.error { "Error" } else { "Warning" }, if p.error { "✗" } else { "⚠" } }
-                            span { class: "grow", "{p.message}" }
-                            span { class: "muted", "{shown}:{p.line}:{p.col}" }
-                        }
-                    }
-                }
+                ProblemRow { key: "{i}", p }
             }
+        }
+    }
+}
+
+#[component]
+fn ProblemRow(p: Problem) -> View {
+    let root = PROJ.with_untracked(|p| p.root.clone());
+    let shown = p.path.strip_prefix(&format!("{root}/")).unwrap_or(&p.path).to_string();
+    let file = p.path.clone();
+    rsx! {
+        button { class: if p.error { "row err" } else { "row warn" }, "data-t": "problem",
+            onclick: move |_| _ = spawn(go_to(root.clone(), file.clone(), p.line, p.col)),
+            span { "aria-label": if p.error { "Error" } else { "Warning" }, if p.error { "✗" } else { "⚠" } }
+            span { class: "grow", "{p.message}" }
+            span { class: "muted", "{shown}:{p.line}:{p.col}" }
         }
     }
 }
@@ -752,7 +761,7 @@ mod tests {
         ui.until("a", || BUF.with_untracked(|b| b.text.starts_with("a.rt")));
         let at = "(()=>{const t=document.querySelector('[data-t=code]');return [t.selectionStart,t.selectionEnd]})()";
         for _ in 0..40 {
-            if ui.eval(at).to_string() == "[4,6]" {
+            if ui.eval(at).to_string().as_str() == "[4,6]" {
                 break;
             }
             ui.wait(std::time::Duration::from_millis(50));
