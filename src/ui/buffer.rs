@@ -102,8 +102,9 @@ fn reload() {
 }
 
 fn close_file() {
+    let path = BUF.with_untracked(|b| b.path.clone());
     BUF.set(Buffer::default());
-    act!(open_file(None));
+    act!(close_tab(path));
 }
 
 /// Compares the open file with the disk: another program's change shows by

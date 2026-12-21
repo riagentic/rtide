@@ -151,11 +151,104 @@ async fn find_next() {
     }
 }
 
+/// Where the caret and the scroll were in each file this session.
+static VIEWS: Global<std::collections::HashMap<String, (TextSelection, f64)>> = Global::new(Default::default);
+
+const SCROLL_JS: &str = "return document.querySelector('[data-t=code]')?.closest('.aio-code')?.scrollTop??0;";
+
+/// Keeps the open file's caret and scroll, for when it is back.
+async fn remember() {
+    let path = BUF.with_untracked(|b| b.path.clone());
+    let Ok(sel) = window::selection(FIELD).await else { return };
+    let top = eval(SCROLL_JS).join::<f64>().await.unwrap_or(0.0);
+    VIEWS.update(|v| _ = v.insert(path, (sel, top)));
+}
+
+/// Shows a file of the open project, where it was left.
+pub async fn switch_to(file: String) {
+    if BUF.with_untracked(|b| b.path == file) {
+        return;
+    }
+    remember().await;
+    act!(open_file(Some(file.clone())));
+    load(Some(&file));
+    shown_again(&file).await;
+}
+
+/// Closes a tab; the one that takes its place shows where it was left.
+async fn close_tab(file: String) {
+    remember().await;
+    act!(close_tab(file));
+    let open = untrack(ide).open.clone();
+    load(open.as_deref());
+    if let Some(f) = open {
+        shown_again(&f).await;
+    }
+}
+
+/// Puts the caret and the scroll back, once `file` is in the editor.
+async fn shown_again(file: &str) {
+    COMP.set(None);
+    if BUF.with_untracked(|b| b.path != file || b.error.is_some()) {
+        return;
+    }
+    let (sel, top) = VIEWS.with_untracked(|v| v.get(file).cloned()).unwrap_or((TextSelection { start: 0, end: 0, backward: false }, 0.0));
+    window::next_frame().await;
+    let len = BUF.with_untracked(|b| b.text.len());
+    _ = window::set_selection(FIELD, TextSelection { start: sel.start.min(len), end: sel.end.min(len), ..sel }).await;
+    window::scroll_to(".editor .aio-code", 0.0, top);
+}
+
+/// The files' tabs: a click shows one, × or the middle button closes it.
+#[component]
+fn FileTabs() -> View {
+    let tabs = part(|c| &c.tabs);
+    let open = part(|c| &c.open);
+    let dirty = memo(|| BUF.with(|b| b.dirty()));
+    let root = memo(|| PROJ.with(|p| p.root.clone()));
+    // An open file from before there were tabs shows as one.
+    let all = memo(move || {
+        let mut all = tabs.get();
+        all.extend(open.get().filter(|o| !all.contains(o)));
+        all
+    });
+    rsx! {
+        div { class: "filetabs", role: "tablist", "aria-label": "Open files",
+            for f in all.get() {
+                {
+                    let on = open.with(|o| o.as_deref() == Some(f.as_str()));
+                    let shown = f.strip_prefix(&format!("{}/", root.get())).unwrap_or(&f).to_string();
+                    let name = f.rsplit('/').next().unwrap_or(&f).to_string();
+                    let (show, middle, close) = (f.clone(), f.clone(), f.clone());
+                    rsx! {
+                        div { key: "{f}", class: if on { "filetab on" } else { "filetab" },
+                            onauxclick: move |e| if e.trigger_button() == Some(MouseButton::Auxiliary) { _ = spawn(close_tab(middle.clone())); },
+                            button { role: "tab", "aria-selected": on, title: "{shown}", "data-t": "tab-{shown}", onclick: move |_| _ = spawn(switch_to(show.clone())),
+                                "{name}"
+                                if on && dirty.get() { span { class: "dirty", title: "Unsaved changes", " ●" } }
+                            }
+                            button { class: "x", "aria-label": "Close {name}", title: "Close (Ctrl+W)", "data-t": "close-{shown}", onclick: move |_| _ = spawn(close_tab(close.clone())), "×" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Closes the open file's tab (Ctrl+W).
+pub fn close_open() {
+    if let Some(f) = untrack(ide).open.clone() {
+        spawn(close_tab(f));
+    }
+}
+
 /// Opens `file` of the project in `root` with the caret at a line and column.
 async fn go_to(root: String, file: String, line: usize, col: usize) {
     if untrack(ide).current.as_deref() != Some(root.as_str()) {
         act!(select(root));
     }
+    remember().await;
     act!(open_file(Some(file.clone())));
     load(Some(&file));
     // Not there: what was open couldn't be saved, or this can't be read.
@@ -189,6 +282,7 @@ fn on_key(e: KeyboardEvent) {
         _ if ctrl && code == "Slash" => _ = spawn(comment()),
         // The window's claims miss Ctrl+letter typed here: the field takes them.
         _ if ctrl && code == "KeyS" => _ = save(),
+        _ if ctrl && code == "KeyW" => close_open(),
         _ if ctrl && code == "KeyN" => NEW_PROJECT.set(true),
         _ if ctrl && code == "Space" => _ = spawn(complete(true)),
         _ if ctrl && code == "KeyF" => {
@@ -248,6 +342,7 @@ fn Editor() -> View {
     });
     rsx! {
         section { class: "editor",
+            FileTabs {}
             if path.with(String::is_empty) {
                 EmptyState { "data-t": "noFile", icon: rsx! { "◆" }, title: rsx! { "No file open" },
                     description: rsx! { "Pick a file in the Files tab. ⌘S saves, F5 runs the project." } }
@@ -456,6 +551,41 @@ mod tests {
         assert!(ui.text("problem").contains("nothing named `bad`") && ui.text("problem").contains("src/main.rt:202:13"), "{}", ui.text("problem"));
         ui.click("problem");
         ui.click("belowOutput");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_tab_comes_back_where_it_was_left() {
+        let d = std::env::temp_dir().join(format!("rtide-tabs-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = |n: &str| d.join(n).to_string_lossy().into_owned();
+        for n in ["a.rt", "b.rt"] {
+            std::fs::write(path(n), format!("{n} and more")).unwrap();
+        }
+        let mut ui = TestUi::new(App);
+        let (root, a, b) = (d.to_string_lossy().into_owned(), path("a.rt"), path("b.rt"));
+        ui.run(move || _ = act!(add_project(root)));
+        ui.run(move || _ = act!(open_file(Some(a))));
+        ui.settle();
+        ui.eval("document.querySelector('[data-t=code]').setSelectionRange(4, 6); true");
+        ui.run(move || _ = spawn(switch_to(b)));
+        ui.until("b", || BUF.with_untracked(|b| b.text.starts_with("b.rt")));
+        ui.click("tab-a.rt");
+        ui.until("a", || BUF.with_untracked(|b| b.text.starts_with("a.rt")));
+        let at = "(()=>{const t=document.querySelector('[data-t=code]');return [t.selectionStart,t.selectionEnd]})()";
+        for _ in 0..40 {
+            if ui.eval(at).to_string() == "[4,6]" {
+                break;
+            }
+            ui.wait(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(ui.eval(at).to_string(), "[4,6]");
+        ui.click("close-a.rt");
+        ui.until("b again", || BUF.with_untracked(|b| b.text.starts_with("b.rt")));
+        ui.run(close_open);
+        ui.until("nothing open", || BUF.with_untracked(|b| b.path.is_empty()));
+        assert!(ui.present("noFile"));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

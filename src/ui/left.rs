@@ -1,4 +1,5 @@
 //! The left sidebar: the project list, and the open project's files.
+use super::center::switch_to;
 use super::{BUF, Buffer, NEW_PROJECT, PROJ, open_project, refresh, reveal, save};
 use crate::Left;
 use crate::prelude::*;
@@ -117,7 +118,7 @@ fn TreeRow(row: Row) -> View {
         li { role: "none",
             button { class: if selected.get() { "node active" } else { "node" }, style: "{pad}", role: "treeitem", "data-t": "file-{row.path}",
                 "aria-expanded": is_dir.then(|| row.open.to_string()),
-                onclick: move |_| if is_dir { act!(toggle_dir(rel.clone())); } else { act!(open_file(Some(full.clone()))); },
+                onclick: move |_| if is_dir { act!(toggle_dir(rel.clone())); } else { _ = spawn(switch_to(full.clone())); },
                 onkeydown: {
                     let rel = row.path.clone();
                     move |e: KeyboardEvent| match e.key().to_string().as_str() {
@@ -140,14 +141,10 @@ static DELETE: Global<Option<String>> = Global::new(|| None);
 /// After `from` moved to `to` (or went, `to` None): the editor follows it,
 /// and never writes the old path back.
 fn follow(from: &str, to: Option<&str>) {
-    let Some(open) = untrack(ide).open.clone() else { return };
-    let now = match (to, project::moved(&open, from, to.unwrap_or(from))) {
-        (_, None) => return,
-        (Some(_), moved) => moved,
-        (None, Some(_)) => None,
-    };
-    BUF.set(Buffer::default());
-    act!(open_file(now));
+    if untrack(ide).open.as_deref().is_some_and(|open| project::moved(open, from, from).is_some()) {
+        BUF.set(Buffer::default());
+    }
+    act!(path_moved(from.to_string(), to.map(String::from)));
 }
 
 /// F2: a new name, in the same folder.

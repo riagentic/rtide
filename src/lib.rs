@@ -85,6 +85,8 @@ pub struct Ide {
     pub current: Option<String>,
     /// The file in the editor.
     pub open: Option<String>,
+    /// The files with a tab, in tab order.
+    pub tabs: Vec<String>,
     pub left: Left,
     pub right: Right,
     /// The Rattle checkout the person chose; `None`: found by itself.
@@ -123,6 +125,7 @@ impl Ide {
         if self.current.as_deref() != Some(&path) {
             self.current = Some(path);
             self.open = None;
+            self.tabs = vec![];
             self.target = None;
             self.expanded = vec!["src".into()];
         }
@@ -136,12 +139,45 @@ impl Ide {
         if self.current.as_deref() == Some(&path) {
             self.current = None;
             self.open = None;
+            self.tabs = vec![];
             self.left = Left::Projects;
         }
     }
 
     pub fn open_file(&mut self, path: Option<String>) {
+        // A file opened before there were tabs gets its own first.
+        for p in self.open.iter().chain(&path) {
+            if !self.tabs.contains(p) {
+                self.tabs.push(p.clone());
+            }
+        }
         self.open = path;
+    }
+
+    /// Closes a tab; the editor's own gives way to the one after it, else before.
+    pub fn close_tab(&mut self, path: String) {
+        let at = self.tabs.iter().position(|t| *t == path);
+        self.tabs.retain(|t| *t != path);
+        if self.open.as_deref() == Some(&path) {
+            let next = at.unwrap_or(0).min(self.tabs.len().saturating_sub(1));
+            self.open = self.tabs.get(next).cloned();
+        }
+    }
+
+    /// A file or folder was renamed (`to`) or deleted (`None`): its tabs follow.
+    pub fn path_moved(&mut self, from: String, to: Option<String>) {
+        let hit: Vec<String> = self.tabs.iter().chain(&self.open).filter(|t| project::moved(t, &from, &from).is_some()).cloned().collect();
+        for old in hit {
+            match &to {
+                None => self.close_tab(old),
+                Some(to) => {
+                    let new = project::moved(&old, &from, to);
+                    for t in self.tabs.iter_mut().chain(&mut self.open).filter(|t| **t == old) {
+                        t.clone_from(new.as_ref().unwrap_or(&old));
+                    }
+                }
+            }
+        }
     }
 
     pub fn show_left(&mut self, tab: Left) -> aio::Result {
@@ -228,6 +264,26 @@ mod tests {
         let s = h.state();
         assert_eq!((s.projects.clone(), s.current.clone(), s.left), (vec!["/p/one".to_string()], None, Left::Projects));
         assert!(h.show_left(Left::Files).is_err(), "no project, no files");
+    }
+
+    #[test]
+    fn tabs_open_close_and_follow_their_files() {
+        let h = aio::Handle::<Ide>::memory();
+        h.add_project("/p".into()).unwrap();
+        for f in ["/p/a", "/p/src/b", "/p/src/c", "/p/a"] {
+            h.open_file(Some(f.into())).unwrap();
+        }
+        let now = || (h.state().tabs.clone(), h.state().open.clone());
+        let is = |t: &[&str], o: Option<&str>| (t.iter().map(|s| s.to_string()).collect::<Vec<_>>(), o.map(String::from));
+        assert_eq!(now(), is(&["/p/a", "/p/src/b", "/p/src/c"], Some("/p/a")));
+        h.close_tab("/p/src/b".into()).unwrap();
+        assert_eq!(now(), is(&["/p/a", "/p/src/c"], Some("/p/a")), "another tab: the open one stays");
+        h.path_moved("/p/src".into(), Some("/p/lib".into())).unwrap();
+        assert_eq!(now(), is(&["/p/a", "/p/lib/c"], Some("/p/a")));
+        h.close_tab("/p/a".into()).unwrap();
+        assert_eq!(now(), is(&["/p/lib/c"], Some("/p/lib/c")));
+        h.path_moved("/p/lib".into(), None).unwrap();
+        assert_eq!(now(), is(&[], None));
     }
 
     #[test]

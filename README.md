@@ -22,7 +22,7 @@ The editor saves by itself a second after you stop typing and when the window cl
 program changed or removed the file, it asks before anything is overwritten.
 
 Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, Ctrl+F find, Ctrl+/ comment, Ctrl+Space
-complete, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
+complete, Ctrl+W close the file, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
 bottom right switches the theme (system, light, dark). New projects share one Bazel cache
 (`~/.cache/rtide/bazel`), so only the first one proves Rattle's standard library.
 

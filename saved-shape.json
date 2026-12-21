@@ -14,6 +14,7 @@
       "rattle_home": "null",
       "right": "string",
       "right_px": "number",
+      "tabs": [],
       "target": "null",
       "theme": "string"
     },
@@ -22,6 +23,8 @@
       "select",
       "remove_project",
       "open_file",
+      "close_tab",
+      "path_moved",
       "show_left",
       "show_right",
       "set_rattle_home",

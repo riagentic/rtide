@@ -83,6 +83,13 @@ code { font-family: var(--mono); font-size: 12px; }
 .node .name { overflow: hidden; text-overflow: ellipsis; }
 
 /* The editor. */
+.filetabs { display: flex; flex: none; overflow-x: auto; scrollbar-width: thin; background: var(--side); border-bottom: 1px solid var(--line); }
+.filetabs:empty { display: none; }
+.filetab { display: flex; align-items: center; flex: none; border-right: 1px solid var(--line); color: var(--soft); }
+.filetab.on { background: var(--bg); color: var(--ink); }
+.filetab button { border: 0; background: transparent; font: inherit; font-size: 12px; color: inherit; padding: 6px 2px 6px 10px; cursor: pointer; }
+.filetab .x { padding: 2px 6px; margin-right: 4px; border-radius: 4px; color: var(--soft); }
+.filetab .x:hover { background: var(--hover); color: var(--ink); }
 .editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tabbar { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 10px; background: var(--bar); border-bottom: 1px solid var(--line); }
 .tabbar .file { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
