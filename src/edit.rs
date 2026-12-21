@@ -92,6 +92,31 @@ pub fn find_next(text: &str, query: &str, from: usize) -> Option<(usize, usize)>
     Some((at, at + query.len()))
 }
 
+/// How well a path answers a typed name, less is better: the file's name
+/// starts with it, holds it, the path holds it, or its letters come in order.
+pub fn path_rank(path: &str, typed: &str) -> Option<(u8, usize)> {
+    let (p, q) = (path.to_lowercase(), typed.to_lowercase());
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    let mut rest = p.chars();
+    let class = match () {
+        _ if name.starts_with(&q) => 0,
+        _ if name.contains(&q) => 1,
+        _ if p.contains(&q) => 2,
+        _ if q.chars().all(|c| rest.any(|x| x == c)) => 3,
+        _ => return None,
+    };
+    Some((class, p.len()))
+}
+
+/// What the "go to" box was asked: a name, and a line and column after `:`.
+pub fn asked(typed: &str) -> (&str, Option<(usize, usize)>) {
+    let mut parts = typed.trim().splitn(3, ':');
+    let name = parts.next().unwrap_or("").trim();
+    let line = parts.next().and_then(|l| l.trim().parse().ok());
+    let col = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
+    (name, line.map(|l| (l, col)))
+}
+
 /// A place `query` is at: its line and column (from 1), and the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -269,6 +294,18 @@ mod tests {
         assert_eq!(got("Foo"), [(1, 10)]);
         assert_eq!(got("Żx"), [(1, 5)]);
         assert!(got("").is_empty() && got("zz").is_empty());
+    }
+
+    #[test]
+    fn a_typed_name_ranks_paths_and_may_say_a_line() {
+        let mut all = vec!["src/domain.rt", "main/x.rt", "src/main.rt", "src/my_app_index.rt", "b.rt"];
+        all.retain(|p| path_rank(p, "main").is_some());
+        all.sort_by_key(|p| path_rank(p, "main"));
+        assert_eq!(all, ["src/main.rt", "src/domain.rt", "main/x.rt", "src/my_app_index.rt"]);
+        assert_eq!(path_rank("src/my_app.rt", "smap").map(|r| r.0), Some(3));
+        assert_eq!(asked("main:12"), ("main", Some((12, 1))));
+        assert_eq!(asked(":3:4"), ("", Some((3, 4))));
+        assert_eq!(asked("main:"), ("main", None));
     }
 
     #[test]

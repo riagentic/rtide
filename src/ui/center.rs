@@ -282,6 +282,8 @@ fn on_key(e: KeyboardEvent) {
         _ if ctrl && code == "Slash" => _ = spawn(comment()),
         // The window's claims miss Ctrl+letter typed here: the field takes them.
         _ if ctrl && code == "KeyS" => _ = save(),
+        _ if ctrl && code == "KeyP" => super::goto::ask(""),
+        _ if ctrl && code == "KeyG" => super::goto::ask(":"),
         _ if ctrl && code == "KeyW" => close_open(),
         _ if ctrl && code == "KeyN" => NEW_PROJECT.set(true),
         _ if ctrl && code == "Space" => _ = spawn(complete(true)),

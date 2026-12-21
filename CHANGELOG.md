@@ -7,6 +7,7 @@
 - A compile error's `file:line:col` in the output is a link to that place in the editor.
 - Open files have tabs, each back where it was left; Ctrl+W closes one.
 - Search looks through the whole project (Ctrl+Shift+F).
+- Ctrl+P opens a file by its name, Ctrl+G goes to a line.
 - Lines with errors and warnings are marked in the editor, and Problems lists them all.
 
 ## v0.1.17 — 2026-12-20
