@@ -240,6 +240,11 @@ div.row { cursor: default; }
 .mark.warn { color: var(--warn); }
 .mark.new { color: var(--accent); }
 .node.active .mark.new { color: var(--ink); }
+.word { flex: none; font-size: 11px; color: var(--soft); }
+.word.ok { color: var(--ok); }
+.word.bad { color: var(--bad); font-weight: 600; }
+.word.warn, .caution { color: var(--warn); }
+.promises > button:not(.node) { margin: 0 8px; flex: none; }
 .detail { min-height: 0; overflow: auto; user-select: text; }
 .runbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
 .runbar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1s infinite alternate; }

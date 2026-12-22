@@ -3,6 +3,7 @@
 //! Found by name: one too many costs a check, one too few would hide a change.
 //! No compiler and no I/O.
 use crate::book::Book;
+use crate::past;
 use crate::promise::{self, Promise};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,13 +39,28 @@ pub fn since<'a>(old: &'a Book, new: &'a Book) -> impl Fn(&Promise) -> Option<St
     move |p| {
         let Some(before) = old.all.iter().find(|o| o.id == p.id) else { return Some("it is new".into()) };
         let (a, b) = (was.rests(old, before), is.rests(new, p));
-        if b.iter().any(|(_, _, t)| ["include!", "include_str!", "include_bytes!", "env!"].iter().any(|m| t.contains(m))) {
+        if unseen(&b) {
             return Some("it may use a file or setting that isn't compared".into());
         }
         let names: BTreeSet<&str> = a.symmetric_difference(&b).map(|(n, ..)| n.as_str()).collect();
         let first = [PROMISE, CODE].into_iter().find(|n| names.contains(n)).or(names.first().copied())?;
         Some(format!("{first} changed"))
     }
+}
+
+/// What a function's attacks rest on, as one number, and whether that is all
+/// of it: the same number then means the same answer.
+pub fn prints(book: &Book) -> impl Fn(&Promise) -> (u64, bool) {
+    let web = Web::of(book);
+    move |p| {
+        let rests = web.rests(book, p);
+        (past::number(&rests), !unseen(&rests))
+    }
+}
+
+/// Whether it may use a file or setting that isn't read here.
+fn unseen(rests: &Rests) -> bool {
+    rests.iter().any(|(_, _, t)| ["include!", "include_str!", "include_bytes!", "env!"].iter().any(|m| t.contains(m)))
 }
 
 impl Web {

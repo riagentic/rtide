@@ -1,6 +1,8 @@
 //! The receipt: what is proved of a project, what is only assumed, and what
 //! nobody checked. From facts others gathered; no I/O.
+use crate::past::Mark;
 use crate::promise::{Crate, Lock, Locks, Promise, gone, lock};
+use std::collections::BTreeMap;
 
 /// The last build of everything (`bazel build //...`) this session.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +46,8 @@ pub const NEVER: &[&str] = &[
     "Mistakes in Rattle itself: it is a research preview with known holes.",
 ];
 
-/// `axioms`: what built programs assume, as their `.verdict.axioms` files say.
-pub fn receipt(all: &[Promise], crates: &[Crate], locks: &Locks, built: Option<&Built>, now: u64, axioms: &[String]) -> Vec<Line> {
+/// `marks`: what is known of each function's attacks. `axioms`: what built programs assume, as their `.verdict.axioms` files say.
+pub fn receipt(all: &[Promise], crates: &[Crate], locks: &Locks, built: Option<&Built>, now: u64, axioms: &[String], marks: &BTreeMap<String, Mark>) -> Vec<Line> {
     let line = |tone, text: String, items: Vec<String>| Line { tone, text, items };
     let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
     let mut out = vec![match built {
@@ -93,6 +95,18 @@ pub fn receipt(all: &[Promise], crates: &[Crate], locks: &Locks, built: Option<&
     if !traps.is_empty() {
         out.push(line(Tone::Bad, "May promise less than it seems.".into(), traps));
     }
+    for (mark, tone, text) in [
+        (Mark::Weak, Tone::Bad, "too weak: Rattle accepts wrong code there."),
+        (Mark::Held, Tone::Good, "held when attacked with wrong code: a good sign, not a proof that they say all you mean."),
+        (Mark::Unclear, Tone::Note, "attacked, with no clear answer."),
+        (Mark::Untried, Tone::Note, "not attacked as they are now: nobody knows if wrong code gets past."),
+        (Mark::Barred, Tone::Note, "that rtide can't attack."),
+    ] {
+        let of = ids(&|p| !p.clauses.is_empty() && marks.get(&p.id) == Some(&mark));
+        if !of.is_empty() {
+            out.push(line(tone, format!("{} {text}", count(of.len(), "promise", "promises")), of));
+        }
+    }
     let silent = ids(&|p| !p.says_result());
     if !silent.is_empty() {
         out.push(line(Tone::Note, format!("{} with no promise about what they do: only memory safety, and what their marks say.", count(silent.len(), "function", "functions")), silent));
@@ -125,25 +139,28 @@ mod tests {
         let now = digest(&files);
         let mut locks: Locks = [("a::f".to_string(), all[0].approved_text()), ("a::old".into(), "x".into())].into();
         let has = |lines: &[Line], tone, what: &str| assert!(lines.iter().any(|l| l.tone == tone && (l.text.contains(what) || l.items.iter().any(|i| i.contains(what)))), "{what}: {lines:#?}");
+        let marks = [("a::f".to_string(), Mark::Held), ("a::g".into(), Mark::Weak), ("a::h".into(), Mark::Weak)].into();
         let built = |ok, digest| Some(Built { ok, at: "10:00".into(), digest });
-        let r = receipt(&all, std::slice::from_ref(&krate), &locks, built(true, now).as_ref(), now, &[]);
+        let r = receipt(&all, std::slice::from_ref(&krate), &locks, built(true, now).as_ref(), now, &[], &marks);
         has(&r, Tone::Good, "Every proof");
         has(&r, Tone::Good, "No extra assumptions");
         has(&r, Tone::Good, "1 promise approved");
         has(&r, Tone::Bad, "a::old");
         has(&r, Tone::Bad, "less than it seems");
         has(&r, Tone::Note, "1 function with no promise");
+        has(&r, Tone::Good, "1 promise held");
+        has(&r, Tone::Bad, "1 promise too weak");
         assert!(!r.iter().any(|l| l.text.contains("Only libraries")));
-        has(&receipt(&all, &[Crate { library: true, ..krate.clone() }], &locks, None, now, &[]), Tone::Note, "Only libraries");
+        has(&receipt(&all, &[Crate { library: true, ..krate.clone() }], &locks, None, now, &[], &marks), Tone::Note, "Only libraries");
         assert!(markdown("a", &r).contains("- ✓ 1 promise approved by you.\n  - a::f\n"));
         locks.insert("a::f".into(), "other".into());
         let loose = Crate { unproved: true, axioms: vec!["lem".into()], ..krate };
-        let r = receipt(&all, &[loose], &locks, built(true, 0).as_ref(), now, &["ffi::read".into()]);
+        let r = receipt(&all, &[loose], &locks, built(true, 0).as_ref(), now, &["ffi::read".into()], &marks);
         has(&r, Tone::Bad, "changed after the last build");
         has(&r, Tone::Bad, "the whole crate");
         has(&r, Tone::Bad, "ffi::read");
         has(&r, Tone::Bad, "1 promise changed");
-        has(&receipt(&all, &[], &locks, built(false, now).as_ref(), now, &[]), Tone::Bad, "nothing is proved");
-        has(&receipt(&all, &[], &locks, None, now, &[]), Tone::Note, "Not built");
+        has(&receipt(&all, &[], &locks, built(false, now).as_ref(), now, &[], &marks), Tone::Bad, "nothing is proved");
+        has(&receipt(&all, &[], &locks, None, now, &[], &marks), Tone::Note, "Not built");
     }
 }

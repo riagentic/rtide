@@ -5,7 +5,7 @@
 use crate::book::Book;
 use crate::promise::{self, LOCK_FILE, Locks};
 use crate::sys;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -85,6 +85,26 @@ impl Since {
         out.sort();
         out
     }
+}
+
+/// Each file that says how things are built, as it is now; one that a
+/// .bazelrc names or Bazel looks for may be missing.
+pub fn steering(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    let mut todo: Vec<String> = FIXED[1..].iter().map(|p| p.to_string()).collect();
+    todo.extend(sys::list_tree(&root.to_string_lossy()).into_iter().filter(|(p, dir)| !dir && builds(p)).map(|(p, _)| p));
+    todo.extend(wrappers(root));
+    let mut out = BTreeMap::new();
+    while let Some(path) = todo.pop() {
+        if out.contains_key(&path) {
+            continue;
+        }
+        let text = now(root, &path).ok().flatten();
+        if path.ends_with("rc") {
+            todo.extend(text.iter().flat_map(|t| imports(&String::from_utf8_lossy(t))));
+        }
+        out.insert(path, text);
+    }
+    out
 }
 
 /// The Rattle this machine's own setting names.

@@ -16,6 +16,7 @@ pub mod example;
 pub mod fool;
 pub mod highlight;
 pub mod layout;
+pub mod past;
 pub mod project;
 pub mod promise;
 pub mod receipt;

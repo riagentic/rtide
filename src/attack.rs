@@ -4,6 +4,7 @@ use crate::example::{self, Bench};
 use crate::promise::{self, Crate, Promise};
 use crate::types::Types;
 
+#[aio::data]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attack {
     /// What the body does, in words.
@@ -24,6 +25,7 @@ impl Attack {
 }
 
 /// How an attack ended.
+#[aio::data]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ended {
     /// Rattle accepts it: the promise lets this body through.
@@ -35,6 +37,7 @@ pub enum Ended {
 }
 
 /// Attacks tried on a promise, in order; `None`: still to come.
+#[aio::data]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trial {
     /// Whether Rattle proves the real code.

@@ -2,9 +2,10 @@
 //! window and no AI: an answer in words, for a script or an agent.
 use crate::attack::{self, Attack, Ended, Trial, Verdict};
 use crate::book::Book;
+use crate::past::Ground;
 use crate::promise::{self, Crate, Promise};
 use crate::since::{self, Since};
-use crate::{check, sys, touch};
+use crate::{past, sys, touch};
 use std::path::Path;
 
 /// Attacks the project's promises, or the one called `name`, and prints how
@@ -56,11 +57,21 @@ pub fn attack(root: &Path, name: Option<&str>, since: Option<&Since>) -> Result<
             return Ok(false);
         }
     };
+    let (home, ground) = (sys::home(), Ground::of(&book, &root, Ground::default()));
     let mut held = 0;
     for (i, id) in ids.iter().enumerate() {
         eprintln!("Attacking {id} ({} of {})…", i + 1, ids.len());
         let (good, text) = match book.all.iter().find(|p| p.id == *id) {
-            Some(p) => one(&book, p, &lab).map_or_else(|why| (false, unknown(p, &why)), |t| said(p, &t)),
+            Some(p) => match ground.print(id).map_err(String::from).and_then(|print| Ok((print, one(&book, p, &lab)?))) {
+                Ok((print, t)) => {
+                    // For the window too, and for good.
+                    if print.lasts && let Err(e) = past::keep(&home, &root, &book, id, print, &t) {
+                        eprintln!("Couldn't keep this result: {e}");
+                    }
+                    said(p, &t)
+                }
+                Err(why) => (false, unknown(p, &why)),
+            },
             None => (false, format!("– {id} is gone.")),
         };
         println!("{text}");
@@ -100,16 +111,6 @@ fn picked(all: &[Promise], name: Option<&str>) -> Result<Vec<String>, String> {
 
 fn one(book: &Book, p: &Promise, lab: &str) -> Result<Trial, String> {
     let krate = promise::crate_of(&p.path, &book.crates).ok_or("its file is in no crate.")?;
-    if p.is("unproved") {
-        return Err("BUILD.bazel leaves its proof out.".into());
-    }
-    // Rattle would accept anything in a file that it never reads.
-    if !check::built(book, p) {
-        return Err("no `mod` brings its file into its crate: it isn't built.".into());
-    }
-    if attack::attacks(p, krate, &book.sources).is_empty() {
-        return Err("no wrong code is known for this kind of function.".into());
-    }
     let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
         sys::set_lab(lab, &book.sources, &files)?;
         rattle(krate, only.as_deref(), lab).await
@@ -214,7 +215,7 @@ mod tests {
     fn what_rattle_would_never_read_is_not_attacked() {
         let why = |main: &str, id: &str| {
             let b = book(main);
-            one(&b, b.all.iter().find(|p| p.id == id).unwrap(), "/nowhere").unwrap_err()
+            Ground::of(&b, "/nowhere", Ground::default()).print(id).unwrap_err()
         };
         assert!(why("", "a::m::f").contains("isn't built"));
         assert!(why("mod m;", "a::m::quiet").contains("no wrong code"));

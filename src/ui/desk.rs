@@ -7,12 +7,13 @@ use super::{JOB, refresh, save};
 use crate::attack::{self, Attack, Ended, Trial, Verdict, proofs_of};
 use crate::book::Book;
 use crate::highlight::{self, Lang};
+use crate::past::{self, Ground, Kept, Mark, Print};
 use crate::prelude::*;
 use crate::promise::{self, Clause, Crate, Lock, Locks, Promise};
 use crate::receipt::{self, Built};
 use crate::{ai, sys};
 use aio::kit::{Alert, Button, EmptyState, Size, Tone, Variant, toast, use_interval};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -40,8 +41,12 @@ static RECEIPT: Global<bool> = Global::new(|| false);
 static BUILT: Global<Option<Built>> = Global::new(|| None);
 /// The sources the running build was given, and their project.
 static BUILDING: Global<(String, u64)> = Global::new(|| (String::new(), 0));
-/// The attacks: (what about, how they went).
-static TRIALS: Global<BTreeMap<String, (String, Trial)>> = Global::new(BTreeMap::new);
+/// What each function's attacks rest on now.
+static GROUND: Global<Ground> = Global::new(Ground::default);
+/// The attacks that finished, here or in a terminal.
+static KEPT: Global<Kept> = Global::new(Kept::new);
+/// The attacks that run, were stopped, or can't be kept.
+static TRIALS: Global<Kept> = Global::new(Kept::new);
 /// The AI's explanations: (what about, its words).
 static TOLD: Global<BTreeMap<String, (String, String)>> = Global::new(BTreeMap::new);
 static PROPOSED: Global<Option<Proposal>> = Global::new(|| None);
@@ -56,12 +61,47 @@ static MODELS: Global<Option<Vec<String>>> = Global::new(|| None);
 pub fn read() {
     let Some(root) = untrack(ide).current.clone() else { return BOOK.set(Book::default()) };
     spawn(async move {
-        let r = root.clone();
-        let Ok(book) = aio::rt().spawn_blocking(move || Book::read(r)).await else { return };
-        if untrack(ide).current.as_deref() == Some(root.as_str()) && BOOK.with_untracked(|b| *b != book) {
-            BOOK.set(book);
-        }
+        let (r, last) = (root.clone(), GROUND.get_untracked());
+        let Ok((book, ground, kept)) = aio::rt().spawn_blocking(move || look(r, last)).await else { return };
+        show(&root, &book, &ground, &kept);
     });
+}
+
+/// All that is known of a project, as it is on disk.
+fn look(root: String, last: Ground) -> (Book, Ground, Kept) {
+    let kept = past::kept(&sys::home(), &root);
+    let book = Book::read(root);
+    let ground = Ground::of(&book, &book.root, last);
+    (book, ground, kept)
+}
+
+/// Shows what is known of a project, unless the person went to another.
+fn show(root: &str, book: &Book, ground: &Ground, kept: &Kept) {
+    if untrack(ide).current.as_deref() == Some(root) {
+        fresh(&GROUND, ground);
+        fresh(&KEPT, kept);
+        fresh(&BOOK, book);
+    }
+}
+
+/// Sets it only if it differs: each change draws the window again.
+fn fresh<T: Clone + PartialEq + 'static>(at: &'static Global<T>, new: &T) {
+    if at.with_untracked(|old| old != new) {
+        at.set(new.clone());
+    }
+}
+
+/// What is known of a function's attacks. One that a stop cut short counts for nothing.
+fn attacked(id: &str) -> Mark {
+    GROUND.with(|g| match TRIALS.with(|t| g.mark(id, t)) {
+        Mark::Untried => KEPT.with(|k| g.mark(id, k)),
+        here => here,
+    })
+}
+
+/// The promises that nobody attacked as they are now.
+fn untried(book: &Book, mark: impl Fn(&str) -> Mark) -> Vec<String> {
+    book.all.iter().filter(|p| !p.clauses.is_empty() && mark(&p.id) == Mark::Untried).map(|p| p.id.clone()).collect()
 }
 
 /// Another project: nothing here is about it.
@@ -69,7 +109,9 @@ pub fn forget() {
     stop();
     PICKED.set(None);
     BUILT.set(None);
-    TRIALS.set(BTreeMap::new());
+    TRIALS.set(Kept::new());
+    KEPT.set(Kept::new());
+    GROUND.set(Ground::default());
     TOLD.set(BTreeMap::new());
     PROPOSED.set(None);
     RECEIPT.set(false);
@@ -140,28 +182,34 @@ fn note(id: &str, what: String) {
     }
 }
 
-/// Runs `work` in the lab, stocked with the project; its error shows.
+/// Runs `work` on `p` in the lab, stocked with the project.
 fn in_lab<F: Future<Output = Result<(), String>> + 'static>(p: &Promise, what: &str, work: impl FnOnce(Book, Crate) -> F + 'static) {
+    let id = p.id.clone();
+    with_lab(&p.id, what, move |root| async move {
+        // As it is on disk now: the editor may just have saved.
+        let book = aio::rt().spawn_blocking(move || stock(&root).map(|()| Book::read(root))).await.map_err(|e| e.to_string())??;
+        let p = book.all.iter().find(|p| p.id == id).ok_or("That function is gone.")?;
+        let krate = promise::crate_of(&p.path, &book.crates).cloned().ok_or("That file is in no crate.")?;
+        work(book, krate).await
+    });
+}
+
+/// Runs `work` on the project, with the lab for it alone; its error shows.
+fn with_lab<F: Future<Output = Result<(), String>> + 'static>(id: &str, what: &str, work: impl FnOnce(String) -> F + 'static) {
     if RUN.with_untracked(Option::is_some) {
         return toast("Something is being checked: stop it first.", Tone::Warn);
     }
     if !save() {
         return toast("This file isn't saved yet: choose what to do with it first.", Tone::Warn);
     }
-    let id = p.id.clone();
     let root = BOOK.with_untracked(|b| b.root.clone());
     STOP.store(false, Ordering::Relaxed);
-    note(&id, what.to_string());
+    note(id, what.to_string());
     spawn_forever(async move {
         let run = async {
             // To the end of the work: another rtide's checks would mix with these.
             let _held = sys::hold_lab(&sys::lab(&sys::home()))?;
-            let r = root.clone();
-            // As it is on disk now: the editor may just have saved.
-            let book = aio::rt().spawn_blocking(move || stock(&r).map(|()| Book::read(r))).await.map_err(|e| e.to_string())??;
-            let p = book.all.iter().find(|p| p.id == id).ok_or("That function is gone.")?;
-            let krate = promise::crate_of(&p.path, &book.crates).cloned().ok_or("That file is in no crate.")?;
-            work(book, krate).await
+            work(root).await
         };
         if let Err(e) = run.await
             && !STOP.load(Ordering::Relaxed)
@@ -207,22 +255,74 @@ fn rattles(lines: &[String]) -> String {
 }
 
 fn attack_it(p: Promise) {
-    in_lab(&p.clone(), "Checking the real code first…", move |book, krate| async move {
-        let p = book.all.iter().find(|x| x.id == p.id).cloned().unwrap_or(p);
-        let about = book.about(&p);
-        let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
-            let sources = book.sources.clone();
-            aio::rt().spawn_blocking(move || sys::set_lab(&sys::lab(&sys::home()), &sources, &files)).await.map_err(|e| e.to_string())??;
-            check(&krate, only.as_deref()).await
-        };
-        let shown = |t: &Trial| {
-            TRIALS.update(|all| _ = all.insert(p.id.clone(), (about.clone(), t.clone())));
-            if let Some(i) = t.rows.iter().position(|(_, e)| e.is_none()) {
-                note(&p.id, format!("Attack {} of {}", i + 1, t.rows.len()));
-            }
-        };
-        attack::attack(&p, &krate, &book.sources, try_it, shown).await.map(|_| ())
+    with_lab(&p.id.clone(), "Checking the real code first…", move |root| async move {
+        let (book, ground, _) = stocked(root).await?;
+        one(&book, ground.print(&p.id)?, &p.id, "").await
     });
+}
+
+/// Attacks each promise that nobody attacked as it is now.
+fn attack_all() {
+    with_lab("All promises", "Checking the real code first…", |root| async move {
+        let mut tried = BTreeSet::new();
+        let mut failed = vec![];
+        loop {
+            // Again for each: the person may go on writing.
+            let (book, ground, kept) = stocked(root.clone()).await?;
+            let left: Vec<String> = untried(&book, |id| ground.mark(id, &kept)).into_iter().filter(|id| !tried.contains(id)).collect();
+            let Some(id) = left.first() else { break };
+            let after = if left.len() > 1 { format!(" · {} more after it", left.len() - 1) } else { String::new() };
+            note(id, format!("Checking the real code first…{after}"));
+            if let Err(e) = one(&book, ground.print(id)?, id, &after).await {
+                if STOP.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                failed.push(format!("{id}: {e}"));
+            }
+            tried.insert(id.clone());
+        }
+        match &failed[..] {
+            [] => Ok(()),
+            [e] => Err(format!("Not attacked: {e}")),
+            [e, more @ ..] => Err(format!("Not attacked: {e} And {} more.", more.len())),
+        }
+    });
+}
+
+/// The lab made the project's double, and what is known of that.
+async fn stocked(root: String) -> Result<(Book, Ground, Kept), String> {
+    let (r, last) = (root.clone(), GROUND.get_untracked());
+    let (book, ground, kept) = aio::rt().spawn_blocking(move || stock(&r).map(|()| look(r, last))).await.map_err(|e| e.to_string())??;
+    show(&root, &book, &ground, &kept);
+    Ok((book, ground, kept))
+}
+
+/// Attacks one promise and keeps how that went. `after`: said beside each step.
+async fn one(book: &Book, print: Print, id: &str, after: &str) -> Result<(), String> {
+    let p = book.all.iter().find(|p| p.id == id).ok_or("That function is gone.")?;
+    let krate = promise::crate_of(&p.path, &book.crates).ok_or("That file is in no crate.")?;
+    let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
+        let sources = book.sources.clone();
+        aio::rt().spawn_blocking(move || sys::set_lab(&sys::lab(&sys::home()), &sources, &files)).await.map_err(|e| e.to_string())??;
+        check(krate, only.as_deref()).await
+    };
+    let shown = |t: &Trial| {
+        TRIALS.update(|all| _ = all.insert(p.id.clone(), (print.is, t.clone())));
+        if let Some(i) = t.rows.iter().position(|(_, e)| e.is_none()) {
+            note(&p.id, format!("Attack {} of {}{after}", i + 1, t.rows.len()));
+        }
+    };
+    let trial = attack::attack(p, krate, &book.sources, try_it, shown).await?;
+    if print.lasts {
+        match past::keep(&sys::home(), &book.root, book, id, print, &trial) {
+            Ok(all) => {
+                fresh(&KEPT, &all);
+                TRIALS.update(|t| _ = t.remove(id));
+            }
+            Err(e) => toast(format!("Couldn't keep this result: {e}"), Tone::Warn),
+        }
+    }
+    Ok(())
 }
 
 /// Asks the local AI, off the UI thread.
@@ -462,11 +562,12 @@ pub fn Desk() -> View {
                     Show::Unsettled => !settled(p, &b.locks),
                     Show::Silent => !p.says_result(),
                 })
-                .map(|p| (p.id.clone(), mark(p, &b.locks)))
+                .map(|p| (p.id.clone(), mark(p, &b.locks), word(attacked(&p.id), !p.clauses.is_empty())))
                 .collect::<Vec<_>>()
         })
     });
     let counts = memo(|| BOOK.with(|b| [b.all.len(), b.all.iter().filter(|p| !settled(p, &b.locks)).count(), b.all.iter().filter(|p| !p.says_result()).count()]));
+    let left = memo(|| BOOK.with(|b| untried(b, attacked).len()));
     let picked = memo(|| {
         let id = PICKED.get()?;
         BOOK.with(|b| b.all.iter().find(|p| p.id == id).cloned())
@@ -480,9 +581,12 @@ pub fn Desk() -> View {
                     }
                 }
                 button { class: if RECEIPT.get() { "node active" } else { "node" }, "data-t": "receipt", onclick: |_| RECEIPT.set(true), span { class: "chev", "≡" } span { class: "name", "Receipt: what is proved" } }
+                Button { "data-t": "attackAll", size: Size::Sm, variant: Variant::Ghost, disabled: left.get() == 0 || RUN.with(Option::is_some),
+                    title: "Gives each function wrong bodies and sees which ones Rattle still accepts. Takes long; stop it when you like, and go on later",
+                    onclick: |_| attack_all(), if left.get() == 0 { "⚔ Nothing left to attack" } else { "⚔ Attack the {left} not tried" } }
                 ul { class: "tree",
-                    for (id, m) in rows.get() {
-                        PromiseRow { key: "{id}", id, mark: m }
+                    for (id, m, w) in rows.get() {
+                        PromiseRow { key: "{id}", id, mark: m, word: w }
                     }
                 }
                 if rows.with(Vec::is_empty) { p { class: "muted small found", "No functions here." } }
@@ -514,17 +618,30 @@ fn mark(p: &Promise, locks: &Locks) -> (&'static str, &'static str, &'static str
     }
 }
 
+/// How a promise's attacks went, in the list: a word, its color, and in words.
+fn word(m: Mark, promises: bool) -> (&'static str, &'static str, &'static str) {
+    match m {
+        Mark::Weak => ("weak", "bad", "wrong code gets past it"),
+        Mark::Held => ("held", "ok", "no simple fake got past it"),
+        Mark::Unclear => ("unclear", "warn", "attacked, with no clear answer"),
+        _ if !promises => ("", "", ""),
+        Mark::Untried => ("not tried", "", "nobody attacked it as it is now"),
+        Mark::Barred => ("can't try", "", "rtide can't attack it"),
+    }
+}
+
 #[component]
-fn PromiseRow(id: String, mark: (&'static str, &'static str, &'static str)) -> View {
+fn PromiseRow(id: String, mark: (&'static str, &'static str, &'static str), word: (&'static str, &'static str, &'static str)) -> View {
     let name = id.split_once("::").map_or(id.as_str(), |(_, n)| n).to_string();
     let (pick, this) = (id.clone(), id.clone());
     let on = memo(move || !RECEIPT.get() && PICKED.with(|p| p.as_deref() == Some(this.as_str())));
     rsx! {
         li {
-            button { class: if on.get() { "node active" } else { "node" }, title: "{id}: {mark.2}", "data-t": "promise-{id}",
+            button { class: if on.get() { "node active" } else { "node" }, title: if word.2.is_empty() { format!("{id}: {}", mark.2) } else { format!("{id}: {}; {}", mark.2, word.2) }, "data-t": "promise-{id}",
                 onclick: move |_| { RECEIPT.set(false); PICKED.set(Some(pick.clone())); },
                 span { class: "chev mark {mark.1}", role: "img", "aria-label": mark.2, "{mark.0}" }
-                span { class: "name", "{name}" }
+                span { class: "name grow", "{name}" }
+                if !word.0.is_empty() { span { class: "word {word.1}", "{word.0}" } }
             }
         }
     }
@@ -583,7 +700,20 @@ fn Card(p: Promise) -> View {
         memo(move || BOOK.with(|b| b.locks.get(&p.id).map(|old| promise::diff(old, &p.approved_text()))).filter(|_| lock.get() == Lock::Changed))
     };
     let (yes, no, go, tried) = (p.clone(), p.clone(), p.clone(), p.clone());
-    let can_attack = !p.is("unproved") && BOOK.with_untracked(|b| promise::crate_of(&p.path, &b.crates).is_some_and(|k| !attack::attacks(&p, k, &b.sources).is_empty()));
+    let barred = {
+        let id = p.id.clone();
+        memo(move || GROUND.with(|g| g.print(&id).err()))
+    };
+    // Before the person approves: afterwards it would only nag.
+    let warning = {
+        let (id, promises) = (p.id.clone(), !p.clauses.is_empty());
+        memo(move || match attacked(&id) {
+            _ if lock.get() == Lock::Approved || !promises => None,
+            Mark::Weak => Some("Wrong code gets past this promise: see below before you approve it."),
+            Mark::Untried => Some("Nobody has tried to fool this promise as it is now."),
+            _ => None,
+        })
+    };
     let busy = memo(|| RUN.with(Option::is_some));
     rsx! {
         article { class: "card",
@@ -629,6 +759,7 @@ fn Card(p: Promise) -> View {
             if let Some(d) = changed.get() {
                 Alert { "data-t": "changed", tone: Tone::Error, title: rsx! { "Changed since you approved it" }, Diff { lines: d } }
             }
+            if let Some(w) = warning.get() { p { class: "caution", "data-t": "caution", "⚠ {w}" } }
             div { class: "row",
                 if lock.get() == Lock::Approved {
                         span { class: "approved", "data-t": "approved", "✓ You approved this" }
@@ -637,8 +768,8 @@ fn Card(p: Promise) -> View {
                         Button { "data-t": "approve", variant: Variant::Primary, title: "Kept in promises.lock. Any later change to it shows.", onclick: move |_| set_lock(&yes, true),
                             if lock.get() == Lock::Changed { "Approve it as it is now" } else { "Approve this promise" } }
                 }
-                Button { "data-t": "attack", variant: Variant::Ghost, disabled: busy.get() || !can_attack,
-                    title: if can_attack { "Gives the function wrong bodies and sees which ones Rattle still accepts" } else { "No wrong bodies are known for this kind of function" },
+                Button { "data-t": "attack", variant: Variant::Ghost, disabled: busy.get() || barred.get().is_some(),
+                    title: match barred.get() { None => "Gives the function wrong bodies and sees which ones Rattle still accepts".into(), Some(why) => format!("Can't be attacked: {why}") },
                     onclick: move |_| attack_it(tried.clone()), "⚔ Try to fool it" }
             }
             Attacks { p: p.clone() }
@@ -670,11 +801,18 @@ fn Diff(lines: Vec<(char, String)>) -> View {
 /// How the attacks on a promise went.
 #[component]
 fn Attacks(p: Promise) -> View {
+    let id = p.id.clone();
+    let runs = memo(move || RUN.with(|r| r.as_ref().is_some_and(|r| r.0 == id)));
     let trial = memo(move || {
-        let about = BOOK.with(|b| b.about(&p));
-        TRIALS.with(|t| t.get(&p.id).filter(|t| t.0 == about).map(|t| t.1.clone()))
+        let print = GROUND.with(|g| g.print(&p.id).ok())?;
+        let of = |k: &Kept| past::fresh(k, &p.id, print).cloned();
+        // A finished one says more than one that was stopped.
+        if runs.get() { TRIALS.with(of) } else { KEPT.with(of).or_else(|| TRIALS.with(of)) }
     });
-    let said = memo(move || trial.get().map(|t| attack::verdict(&t)));
+    let said = memo(move || {
+        let (v, title, text) = attack::verdict(&trial.get()?);
+        Some(if v == Verdict::Attacking && !runs.get() { (v, "Stopped", "Not all wrong versions were tried: this counts as not tried.".into()) } else { (v, title, text) })
+    });
     rsx! {
         if let Some(t) = trial.get() {
             section { class: "attacks", "data-t": "attacks",
@@ -783,7 +921,12 @@ fn Helper(p: Promise) -> View {
 }
 
 fn receipt_now() -> Vec<receipt::Line> {
-    BUILT.with(|built| BOOK.with(|b| receipt::receipt(&b.all, &b.crates, &b.locks, built.as_ref(), b.digest, &b.axioms)))
+    BUILT.with(|built| {
+        BOOK.with(|b| {
+            let marks = b.all.iter().map(|p| (p.id.clone(), attacked(&p.id))).collect();
+            receipt::receipt(&b.all, &b.crates, &b.locks, built.as_ref(), b.digest, &b.axioms, &marks)
+        })
+    })
 }
 
 #[component]
@@ -879,6 +1022,40 @@ mod tests {
         assert!(std::fs::read_to_string(d.join("RECEIPT.md")).unwrap().contains("a::max"));
         ui.click("promise-a::quiet");
         assert!(ui.present("silent") && ui.absent("clause"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn how_attacks_went_shows_until_the_code_changes() {
+        let (d, root) = project("marks");
+        let mut ui = TestUi::new(App);
+        ui.run(move || _ = act!(add_project(root)));
+        ui.until("the promises", || BOOK.with_untracked(|b| b.all.len() == 2));
+        ui.click("showDesk");
+        assert!(ui.text("promise-a::max").contains("not tried"), "{}", ui.text("promise-a::max"));
+        assert!(!ui.text("promise-a::quiet").contains("tr"), "it promises nothing");
+        assert!(ui.text("attackAll").contains("the 1 not"));
+        ui.click("promise-a::max");
+        assert!(ui.text("caution").contains("Nobody"));
+        let tried = |e: Option<Ended>| {
+            let print = GROUND.with_untracked(|g| g.print("a::max")).unwrap().is;
+            let row = (Attack { what: "always gives 255".into(), body: "{ 255 }".into(), small: false }, e);
+            TRIALS.set([("a::max".to_string(), (print, Trial { proved: Some(true), rows: vec![row] }))].into());
+        };
+        ui.run(move || tried(None));
+        assert!(ui.text("attackVerdict").contains("Stopped") && ui.text("promise-a::max").contains("not tried"), "one cut short counts for nothing");
+        ui.run(move || tried(Some(Ended::Fooled)));
+        assert!(ui.text("promise-a::max").contains("weak") && ui.text("caution").contains("Wrong code"));
+        assert!(ui.text("attackAll").contains("Nothing left"));
+        ui.click("receipt");
+        assert!(ui.text("receiptCard").contains("1 promise too weak"));
+        ui.click("promise-a::max");
+        ui.click("approve");
+        assert!(ui.absent("caution") && ui.present("attackVerdict"));
+        std::fs::write(d.join("src/lib.rt"), CODE.replace("{ y } else", "{ y + 0 } else")).unwrap();
+        ui.run(read);
+        ui.until("the change", || attacked("a::max") == Mark::Untried);
+        assert!(ui.absent("attackVerdict") && ui.text("promise-a::max").contains("not tried"));
         std::fs::remove_dir_all(d).unwrap();
     }
 
