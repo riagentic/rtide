@@ -227,7 +227,7 @@ fn ruled_out(seen: Seen, parts: &[usize], refused: &BTreeMap<String, String>) ->
 }
 
 /// `T` of `&T` and `&mut T`.
-fn owned(ty: &str) -> &str {
+pub fn owned(ty: &str) -> &str {
     let t = crate::attack::changed_type(ty).or_else(|| ty.strip_prefix('&')).unwrap_or(ty);
     if t.starts_with('\'') { t.split_once(' ').map_or(t, |(_, t)| t) } else { t }
 }
@@ -339,7 +339,7 @@ fn numbers(sources: &[(String, String)], krate: &Crate) -> BTreeMap<String, u128
 }
 
 /// `4_000u32` as a number.
-fn number(word: &str) -> Option<u128> {
+pub fn number(word: &str) -> Option<u128> {
     if !word.starts_with(|c: char| c.is_ascii_digit()) || word.starts_with("0x") || word.starts_with("0b") || word.starts_with("0o") {
         return None;
     }

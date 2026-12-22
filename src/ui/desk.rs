@@ -11,6 +11,7 @@ use crate::past::{self, Ground, Kept, Mark, Print};
 use crate::prelude::*;
 use crate::promise::{self, Clause, Crate, Lock, Locks, Promise};
 use crate::receipt::{self, Built};
+use crate::suggest::{self, Hints, Line};
 use crate::{ai, sys};
 use aio::kit::{Alert, Button, EmptyState, Size, Tone, Variant, toast, use_interval};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +48,8 @@ static GROUND: Global<Ground> = Global::new(Ground::default);
 static KEPT: Global<Kept> = Global::new(Kept::new);
 /// The attacks that run, were stopped, or can't be kept.
 static TRIALS: Global<Kept> = Global::new(Kept::new);
+/// Lines that would stop what got through, each with the print that it was made at.
+static HINTS: Global<BTreeMap<String, (u64, Hints)>> = Global::new(BTreeMap::new);
 /// The AI's explanations: (what about, its words).
 static TOLD: Global<BTreeMap<String, (String, String)>> = Global::new(BTreeMap::new);
 static PROPOSED: Global<Option<Proposal>> = Global::new(|| None);
@@ -112,6 +115,7 @@ pub fn forget() {
     TRIALS.set(Kept::new());
     KEPT.set(Kept::new());
     GROUND.set(Ground::default());
+    HINTS.set(BTreeMap::new());
     TOLD.set(BTreeMap::new());
     PROPOSED.set(None);
     RECEIPT.set(false);
@@ -301,18 +305,13 @@ async fn stocked(root: String) -> Result<(Book, Ground, Kept), String> {
 async fn one(book: &Book, print: Print, id: &str, after: &str) -> Result<(), String> {
     let p = book.all.iter().find(|p| p.id == id).ok_or("That function is gone.")?;
     let krate = promise::crate_of(&p.path, &book.crates).ok_or("That file is in no crate.")?;
-    let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
-        let sources = book.sources.clone();
-        aio::rt().spawn_blocking(move || sys::set_lab(&sys::lab(&sys::home()), &sources, &files)).await.map_err(|e| e.to_string())??;
-        check(krate, only.as_deref()).await
-    };
     let shown = |t: &Trial| {
         TRIALS.update(|all| _ = all.insert(p.id.clone(), (print.is, t.clone())));
         if let Some(i) = t.rows.iter().position(|(_, e)| e.is_none()) {
             note(&p.id, format!("Attack {} of {}{after}", i + 1, t.rows.len()));
         }
     };
-    let trial = attack::attack(p, krate, &book.sources, try_it, shown).await?;
+    let trial = attack::attack(p, krate, &book.sources, async |files, only| tried(book, krate, files, only).await, shown).await?;
     if print.lasts {
         match past::keep(&sys::home(), &book.root, book, id, print, &trial) {
             Ok(all) => {
@@ -323,6 +322,40 @@ async fn one(book: &Book, print: Print, id: &str, after: &str) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Checks the lab with these files changed.
+async fn tried(book: &Book, krate: &Crate, files: Vec<(String, String)>, only: Option<String>) -> Result<(bool, Vec<String>), String> {
+    let sources = book.sources.clone();
+    aio::rt().spawn_blocking(move || sys::set_lab(&sys::lab(&sys::home()), &sources, &files)).await.map_err(|e| e.to_string())??;
+    check(krate, only.as_deref()).await
+}
+
+/// Looks for lines that stop what got through.
+fn suggest_it(id: String) {
+    // While something runs, the card shows only what this window tried.
+    if let Some(t) = KEPT.with_untracked(|k| k.get(&id).cloned()) {
+        TRIALS.update(|all| _ = all.insert(id.clone(), t));
+    }
+    with_lab(&id.clone(), "Looking for lines…", move |root| async move {
+        let (book, ground, kept) = stocked(root).await?;
+        let print = ground.print(&id)?;
+        let trial = past::fresh(&kept, &id, print).cloned().or_else(|| TRIALS.with_untracked(|t| past::fresh(t, &id, print).cloned()));
+        let trial = trial.ok_or("The code changed since: try to fool it again first.")?;
+        let p = book.all.iter().find(|p| p.id == id).ok_or("That function is gone.")?;
+        let krate = promise::crate_of(&p.path, &book.crates).ok_or("That file is in no crate.")?;
+        let shown = |i: usize, of: usize| note(&id, format!("Looking for lines: check {} of {of}", i + 1));
+        let hints = suggest::suggest(p, krate, &book.sources, &trial, async |files, only| tried(&book, krate, files, only).await, shown).await?;
+        HINTS.update(|h| _ = h.insert(id.clone(), (print.is, hints)));
+        Ok(())
+    });
+}
+
+/// Puts lines in the contract of `p`, in the project.
+fn add_lines(p: &Promise, lines: &[&Line]) {
+    let old = BOOK.with_untracked(|b| b.text(&p.path).to_string());
+    let new = suggest::with_lines(&old, p, lines);
+    take(&Proposal { id: p.id.clone(), said: String::new(), files: vec![(p.path.clone(), old, new)] });
 }
 
 /// Asks the local AI, off the UI thread.
@@ -802,6 +835,7 @@ fn Diff(lines: Vec<(char, String)>) -> View {
 #[component]
 fn Attacks(p: Promise) -> View {
     let id = p.id.clone();
+    let (this, ask) = (p.clone(), p.id.clone());
     let runs = memo(move || RUN.with(|r| r.as_ref().is_some_and(|r| r.0 == id)));
     let trial = memo(move || {
         let print = GROUND.with(|g| g.print(&p.id).ok())?;
@@ -824,7 +858,54 @@ fn Attacks(p: Promise) -> View {
                         AttackRow { key: "{i}.{e.is_some()}", a, e }
                     }
                 }
+                if t.proved == Some(true) && t.rows.iter().all(|(_, e)| e.is_some()) && t.rows.iter().any(|(_, e)| *e == Some(Ended::Fooled)) {
+                    Suggested { p: this.clone(), ask: ask.clone() }
+                }
             }
+        }
+    }
+}
+
+/// Lines to add to a promise that let something through.
+#[component]
+fn Suggested(p: Promise, ask: String) -> View {
+    let hints = {
+        let id = p.id.clone();
+        memo(move || {
+            let print = GROUND.with(|g| g.print(&id).ok())?;
+            HINTS.with(|h| h.get(&id).filter(|(at, _)| *at == print.is).map(|(_, h)| h.clone()))
+        })
+    };
+    let busy = memo(|| RUN.with(Option::is_some));
+    rsx! {
+        if let Some(h) = hints.get() {
+            div { class: "proposal", "data-t": "hints",
+                if h.all.is_empty() {
+                    p { "No simple line stops them. rtide knows only plain ones, such as \"the result is at least x\"." }
+                } else {
+                    strong { "Your code keeps these lines, and each stops something that got through" }
+                    p { class: "caution", "Add one only if you mean it: a mistake in the code would be promised too." }
+                    for (i, x) in h.all.iter().cloned().enumerate() {
+                        div { key: "{i}", class: "hint", "data-t": "hint",
+                            div { class: "grow",
+                                code { class: "clause", ClauseText { text: x.line.text.clone() } }
+                                p { class: "read", {promise::plain(&x.line.text)} }
+                                p { class: "muted small", {format!("Stops {} of {}: {}", x.stops.len(), h.of, x.stops.join("; "))} }
+                            }
+                            Button { "data-t": "addLine{i}", size: Size::Sm, disabled: busy.get(), onclick: { let p = p.clone(); move |_| add_lines(&p, &[&x.line]) }, "Add" }
+                        }
+                    }
+                    if h.cover > 1 {
+                        div { class: "row",
+                            Button { "data-t": "addLines", variant: Variant::Primary, disabled: busy.get(), title: "Together they stop all that any of these lines stops",
+                                onclick: { let (p, h) = (p.clone(), h.clone()); move |_| add_lines(&p, &h.all[..h.cover].iter().map(|x| &x.line).collect::<Vec<_>>()) }, "Add the first {h.cover}" }
+                        }
+                    }
+                    if !h.left.is_empty() { p { class: "muted small", {format!("No simple line stops: {}", h.left.join("; "))} } }
+                }
+            }
+        } else {
+            Button { "data-t": "suggest", variant: Variant::Ghost, disabled: busy.get(), title: "Tries simple lines that your code keeps and that stop what got through. No AI; it changes nothing", onclick: move |_| suggest_it(ask.clone()), "💡 Suggest a line" }
         }
     }
 }
@@ -1051,11 +1132,37 @@ mod tests {
         assert!(ui.text("receiptCard").contains("1 promise too weak"));
         ui.click("promise-a::max");
         ui.click("approve");
-        assert!(ui.absent("caution") && ui.present("attackVerdict"));
+        assert!(ui.absent("caution") && ui.present("attackVerdict") && ui.present("suggest"));
         std::fs::write(d.join("src/lib.rt"), CODE.replace("{ y } else", "{ y + 0 } else")).unwrap();
         ui.run(read);
         ui.until("the change", || attacked("a::max") == Mark::Untried);
         assert!(ui.absent("attackVerdict") && ui.text("promise-a::max").contains("not tried"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_suggested_line_goes_in_the_code_when_asked() {
+        let (d, root) = project("hint");
+        let mut ui = TestUi::new(App);
+        ui.run(move || _ = act!(add_project(root)));
+        ui.until("the promises", || BOOK.with_untracked(|b| b.all.len() == 2));
+        ui.click("showDesk");
+        ui.click("promise-a::max");
+        ui.run(|| {
+            let print = GROUND.with_untracked(|g| g.print("a::max")).unwrap().is;
+            let row = (Attack { what: "always gives 255".into(), body: "{ 255 }".into(), small: false }, Some(Ended::Fooled));
+            TRIALS.set([("a::max".to_string(), (print, Trial { proved: Some(true), rows: vec![row] }))].into());
+            let (p, k, s) = BOOK.with_untracked(|b| (b.all[0].clone(), b.crates[0].clone(), b.sources.clone()));
+            let line = suggest::lines(&p, &k, &s).into_iter().find(|l| l.text == "x ≤ y → result ≡ y").unwrap();
+            let all = vec![suggest::Hint { line, stops: vec!["always gives 255".into()] }];
+            HINTS.set([("a::max".to_string(), (print, Hints { all, cover: 1, of: 1, left: vec![] }))].into());
+        });
+        assert!(ui.text("hint").contains("Stops 1 of 1: always gives 255") && ui.absent("addLines"), "{}", ui.text("hint"));
+        ui.click("addLine0");
+        let now = std::fs::read_to_string(d.join("src/lib.rt")).unwrap();
+        assert_eq!(now, CODE.replace("result }\n{", "result }\n    ensures when { x ≤ y → result ≡ y }\n{"));
+        ui.until("the new line", || BOOK.with_untracked(|b| b.all[0].clauses.len() == 2));
+        assert!(ui.absent("hints") && ui.text("promise-a::max").contains("not tried"));
         std::fs::remove_dir_all(d).unwrap();
     }
 

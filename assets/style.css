@@ -269,6 +269,7 @@ div.row { cursor: default; }
 .diff .came { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
 .attacks ul { margin-top: 8px; }
 .attacks li { padding: 2px 0; }
+.attacks > .proposal, .attacks > button { margin-top: 10px; }
 .attacks .mark { display: inline-block; width: 16px; }
 .helper { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .helper p { margin: 0; }
@@ -276,5 +277,8 @@ div.row { cursor: default; }
 .wish { display: flex; gap: 8px; }
 .told { white-space: pre-wrap; padding: 9px 12px; border-radius: 6px; background: var(--side); }
 .proposal { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.proposal > p { margin: 0; }
+.hint { display: flex; align-items: flex-start; gap: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.hint p { margin: 3px 0 0; }
 .receipt > li { display: flex; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
 .receipt > li:first-child { border-top: 0; }

@@ -244,6 +244,12 @@ impl Types {
         }
     }
 
+    /// The parts of a `struct` with names, each with its type; none for another type.
+    pub fn fields(&self, ty: &str) -> Vec<(String, String)> {
+        let of = self.find(ty, &self.home).filter(|t| !t.of_enum);
+        of.into_iter().flat_map(|t| &t.shapes).filter(|s| s.named).flat_map(|s| s.parts.clone()).collect()
+    }
+
     /// The parts of `place`, of type `ty`, each with code that gives it
     /// another value than it has: (part, code). None if `ty` isn't a `struct`.
     pub fn changes(&self, ty: &str, place: &str) -> Vec<(String, String)> {

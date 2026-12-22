@@ -35,6 +35,10 @@ person can tell, whoever wrote the code. **Promises** (over the editor, Ctrl+Shi
   that shows the parts the promise forgets. The list says of each promise: *held*, *weak*, *unclear*
   or *not tried*. **Attack** (above the list) goes through all that are not tried; stop it when you
   like and go on later.
+- **Suggest a line**: where wrong code got through, tries simple lines (`x ≤ y → result ≡ y`, "this part
+  stays the same") and shows those that Rattle proves of your code and that stop something. One click
+  adds a line to the contract. It knows what the code does, not what you meant: if the code has a
+  mistake, a line may promise that mistake, so read it first.
 - **Approve**: kept in the project's `promises.lock`, with the contract and the project's
   definitions behind it. A later change to any of them shows as a diff until you approve it again.
   Code and proofs may change freely. Rattle's own library isn't tracked. A promise that is weak or
@@ -71,6 +75,7 @@ writes the code can find a weak promise before you read it. It needs no AI.
 rtide attack                    # every promise of the project around this folder
 rtide attack NAME               # just one, as `max` or `crate::module::max`
 rtide attack --since VERSION    # only what changed since a git version
+rtide attack NAME --suggest     # also prints lines that would stop what got through
 ```
 
 ```
@@ -94,6 +99,17 @@ a type, a constant, a definition, the contract of a function it calls. It says w
 many it skipped. A changed build setting or tactic goes for all of them, and so does what it can't
 tell. A skipped function isn't known to be good, only unchanged: attack everything once first. Rattle
 itself isn't compared.
+
+**`--suggest`** looks for simple lines, with no AI, and changes nothing:
+
+```
+    + ensures { x ≤ y → result ≡ y }
+        stops 2 of 3: always gives 255; just gives back x
+```
+
+One check judges up to 100 lines, so it takes about one more check (or two) for each version that got through.
+It compares numbers, `bool`s, `Option`s, lengths and the parts of a `struct`, one condition at a time;
+a line that needs a proof of its own isn't shown. It names what no simple line stops.
 
 **Results are kept**, from the terminal and the window alike, in `~/.cache/rtide/attacks`: attack a
 project once in a terminal, then read how each promise did in the window. A result counts only while
@@ -159,7 +175,7 @@ The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
 their traps and approvals; `attack.rs`; `example.rs`: wrong code tried on small examples;
 `types.rs`: values of the project's own types, for both; `receipt.rs`; `check.rs` and `since.rs`:
-`rtide check`; `fool.rs`: `rtide attack`; `touch.rs`: what a change touches, for its `--since`;
+`rtide check`; `fool.rs`: `rtide attack`; `suggest.rs`: lines that would make a weak promise stronger; `touch.rs`: what a change touches, for its `--since`;
 `past.rs`: the results of attacks, kept;
 `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.

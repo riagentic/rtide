@@ -283,6 +283,13 @@ pub fn proofs_of(krate: &Crate) -> String {
     if krate.package.is_empty() { "proofs/".into() } else { format!("{}/proofs/", krate.package) }
 }
 
+/// The proof files that say something of `p`, without that.
+pub fn bare(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<(String, String)> {
+    let folder = proofs_of(krate);
+    let proofs = sources.iter().filter(|(f, _)| f.starts_with(&folder) && f.ends_with(".antt"));
+    proofs.map(|(f, t)| (f, t, without_proofs(t, p))).filter(|(_, with, without)| *with != without).map(|(f, _, without)| (f.clone(), without)).collect()
+}
+
 /// Attacks `p`. `check` gives what Rattle says of its crate with these files
 /// (path, text) changed, of all its functions or of those whose name starts so;
 /// `shown` gets each step. What no proof can judge is judged on examples.
@@ -294,10 +301,7 @@ pub async fn attack(
     mut shown: impl FnMut(&Trial),
 ) -> Result<Trial, String> {
     let text = sources.iter().find(|(f, _)| *f == p.path).map_or("", |(_, t)| t);
-    // The proof files that say something of it, without that.
-    let folder = proofs_of(krate);
-    let proofs = sources.iter().filter(|(f, _)| f.starts_with(&folder) && f.ends_with(".antt"));
-    let bare: Vec<(String, String)> = proofs.map(|(f, t)| (f, t, without_proofs(t, p))).filter(|(_, with, without)| *with != without).map(|(f, _, without)| (f.clone(), without)).collect();
+    let bare = bare(p, krate, sources);
     let (ok, lines) = check(vec![], None).await?;
     let real = judge(ok, &lines, p);
     if let Ended::Unclear(why) = real {

@@ -5,13 +5,15 @@ use crate::book::Book;
 use crate::past::Ground;
 use crate::promise::{self, Crate, Promise};
 use crate::since::{self, Since};
+use crate::suggest::{self, Hints};
 use crate::{past, sys, touch};
 use std::path::Path;
 
 /// Attacks the project's promises, or the one called `name`, and prints how
 /// each did: whether all held. With `since`, only those that differ from that
-/// version. An error: the command asks for what isn't there.
-pub fn attack(root: &Path, name: Option<&str>, since: Option<&Since>) -> Result<bool, String> {
+/// version. `hint`: also prints lines that would stop what got through. An
+/// error: the command asks for what isn't there.
+pub fn attack(root: &Path, name: Option<&str>, since: Option<&Since>, hint: bool) -> Result<bool, String> {
     let now = Book::read(root.to_string_lossy().into_owned());
     let mut ids = picked(&now.all, name)?;
     let was = since.map(|s| s.book(root)).transpose()?;
@@ -68,7 +70,13 @@ pub fn attack(root: &Path, name: Option<&str>, since: Option<&Since>) -> Result<
                     if print.lasts && let Err(e) = past::keep(&home, &root, &book, id, print, &t) {
                         eprintln!("Couldn't keep this result: {e}");
                     }
-                    said(p, &t)
+                    let (good, text) = said(p, &t);
+                    let open = t.rows.iter().any(|(_, e)| *e == Some(Ended::Fooled));
+                    let lines = (hint && open).then(|| {
+                        eprintln!("Looking for lines that stop what got through…");
+                        hinted(&hints(&book, p, &lab, &t))
+                    });
+                    (good, [Some(text), lines].into_iter().flatten().collect::<Vec<_>>().join("\n"))
                 }
                 Err(why) => (false, unknown(p, &why)),
             },
@@ -111,11 +119,18 @@ fn picked(all: &[Promise], name: Option<&str>) -> Result<Vec<String>, String> {
 
 fn one(book: &Book, p: &Promise, lab: &str) -> Result<Trial, String> {
     let krate = promise::crate_of(&p.path, &book.crates).ok_or("its file is in no crate.")?;
-    let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
-        sys::set_lab(lab, &book.sources, &files)?;
-        rattle(krate, only.as_deref(), lab).await
-    };
-    aio::rt().block_on(attack::attack(p, krate, &book.sources, try_it, |_| {}))
+    aio::rt().block_on(attack::attack(p, krate, &book.sources, async |files, only| tried(book, krate, lab, files, only).await, |_| {}))
+}
+
+fn hints(book: &Book, p: &Promise, lab: &str, t: &Trial) -> Result<Hints, String> {
+    let krate = promise::crate_of(&p.path, &book.crates).ok_or("its file is in no crate.")?;
+    aio::rt().block_on(suggest::suggest(p, krate, &book.sources, t, async |files, only| tried(book, krate, lab, files, only).await, |_, _| {}))
+}
+
+/// What Rattle says of the copy with these files changed.
+async fn tried(book: &Book, krate: &Crate, lab: &str, files: Vec<(String, String)>, only: Option<String>) -> Result<(bool, Vec<String>), String> {
+    sys::set_lab(lab, &book.sources, &files)?;
+    rattle(krate, only.as_deref(), lab).await
 }
 
 /// What Rattle says of the copy's crate.
@@ -161,6 +176,23 @@ fn said(p: &Promise, t: &Trial) -> (bool, String) {
     let unclear = unclear.into_iter().map(|(why, all)| format!("    – not known ({}): a version {}", attack::cut(why), all.join("; ")));
     let rows = t.rows.iter().filter(|(a, e)| a.part().is_none() || *e != Some(Ended::Fooled)).filter_map(|(a, e)| row(a, e.as_ref()?));
     (verdict == Verdict::Held, [first].into_iter().chain(rows).chain(parts).chain(unclear).collect::<Vec<_>>().join("\n"))
+}
+
+/// The lines that would stop what got through, in words.
+fn hinted(h: &Result<Hints, String>) -> String {
+    let h = match h {
+        Err(why) => return format!("    – no line could be tried: {why}"),
+        Ok(h) if h.all.is_empty() => return "    – no simple line stops them: rtide knows only plain ones.".into(),
+        Ok(h) => h,
+    };
+    let one = |i: usize| {
+        let x = &h.all[i];
+        let or = if i == h.cover { "    + or one of these:\n" } else { "" };
+        format!("{or}    + ensures {{ {} }}\n        stops {} of {}: {}", x.line.text, x.stops.len(), h.of, x.stops.join("; "))
+    };
+    let head = "    Your code keeps these lines. Add one only if you mean it: a mistake in the code would be promised too.";
+    let left = (!h.left.is_empty()).then(|| format!("    – no simple line stops: {}", h.left.join("; ")));
+    std::iter::once(head.to_string()).chain((0..h.all.len()).map(one)).chain(left).collect::<Vec<_>>().join("\n")
 }
 
 /// `that always gives 0`, `with < instead of <=, as in: …`.
@@ -219,6 +251,16 @@ mod tests {
         };
         assert!(why("", "a::m::f").contains("isn't built"));
         assert!(why("mod m;", "a::m::quiet").contains("no wrong code"));
+    }
+
+    #[test]
+    fn suggested_lines_are_said_with_what_they_stop() {
+        assert!(hinted(&Err("x".into())).contains("tried: x") && hinted(&Ok(Hints::default())).contains("no simple line"));
+        let b = book("fn f(x: u8, y: u8) -> u8 { x }");
+        let p = b.all.iter().find(|p| p.name == "f").unwrap();
+        let all = suggest::lines(p, &b.crates[0], &b.sources).into_iter().take(2).map(|line| suggest::Hint { line, stops: vec!["always gives 0".into()] }).collect();
+        let text = hinted(&Ok(Hints { all, cover: 1, of: 2, left: vec!["does nothing".into()] }));
+        assert!(text.contains("+ ensures { result ≡ x }\n        stops 1 of 2: always gives 0\n    + or one of these:\n    + ensures {") && text.ends_with("no simple line stops: does nothing"), "{text}");
     }
 
     #[test]

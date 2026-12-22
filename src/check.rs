@@ -16,7 +16,7 @@ rtide: a desktop IDE and promise desk for Rattle
   rtide check [FOLDER] [--since VERSION] [--assume NAME]...
                                      checks the project in FOLDER (or around this folder)
                                      against the promises approved in its promises.lock
-  rtide attack [NAME] [--since VERSION]
+  rtide attack [NAME] [--since VERSION] [--suggest]
                                      gives the functions of the project around this folder,
                                      or just NAME, wrong code: what Rattle still accepts
                                      shows a weak promise
@@ -38,6 +38,10 @@ attack --since leaves out each function that is as it was in that git version, w
 that its attacks rest on: its promise, code and proofs, and what those name. It doesn't
 know how those functions did then, and doesn't compare Rattle itself.
 
+attack --suggest also looks for simple lines that would stop what got through, and prints
+them; it changes nothing. Rattle proves that the code as it is keeps each one. Whether you
+mean it, only you can say: if the code has a mistake, a line may promise that mistake.
+
 Exit codes: 0 good, 1 not good or not known, 2 wrong command.
 ";
 
@@ -46,7 +50,7 @@ Exit codes: 0 good, 1 not good or not known, 2 wrong command.
 pub enum Ask {
     Help,
     Check { folder: String, since: Option<String>, assume: Vec<String> },
-    Attack { name: Option<String>, since: Option<String> },
+    Attack { name: Option<String>, since: Option<String>, suggest: bool },
 }
 
 /// The command in the arguments; `None`: the window's.
@@ -76,18 +80,19 @@ pub fn parse(args: &[String]) -> Option<Result<Ask, String>> {
 }
 
 fn attacked(args: &[String]) -> Result<Ask, String> {
-    let (mut name, mut since, mut args) = (None, None, args.iter());
+    let (mut name, mut since, mut suggest, mut args) = (None, None, false, args.iter());
     while let Some(a) = args.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(Ask::Help),
             "--since" if since.is_none() => since = Some(args.next().ok_or("--since needs a git version.")?.clone()),
             "--since" => return Err("One --since at a time.".into()),
+            "--suggest" => suggest = true,
             a if a.starts_with('-') => return Err(format!("attack has no option {a}.")),
             a if name.is_none() => name = Some(a.to_string()),
             _ => return Err("One function at a time.".into()),
         }
     }
-    Ok(Ask::Attack { name, since })
+    Ok(Ask::Attack { name, since, suggest })
 }
 
 /// Does what the arguments ask and gives the exit code; `None`: open the window.
@@ -110,7 +115,7 @@ pub fn command(args: &[String]) -> Option<i32> {
             },
             Err(e) => usage(&e),
         },
-        Ok(Ask::Attack { name, since }) => match asked_of(".", since).and_then(|(root, since)| fool::attack(&root, name.as_deref(), since.as_ref())) {
+        Ok(Ask::Attack { name, since, suggest }) => match asked_of(".", since).and_then(|(root, since)| fool::attack(&root, name.as_deref(), since.as_ref(), suggest)) {
             Ok(held) => {
                 println!("{}", if held { "ok" } else { "failed" });
                 i32::from(!held)
@@ -353,9 +358,10 @@ mod tests {
         assert_eq!(asked("--help"), Some(Ok(Ask::Help)));
         assert_eq!(asked("check"), Some(Ok(Ask::Check { folder: ".".into(), since: None, assume: vec![] })));
         assert_eq!(asked("check p --assume a::ffi --since v1 --assume b"), Some(Ok(Ask::Check { folder: "p".into(), since: Some("v1".into()), assume: vec!["a::ffi".into(), "b".into()] })));
-        assert_eq!(asked("attack"), Some(Ok(Ask::Attack { name: None, since: None })));
-        assert_eq!(asked("attack a::f"), Some(Ok(Ask::Attack { name: Some("a::f".into()), since: None })));
-        assert_eq!(asked("attack --since v1 a::f"), Some(Ok(Ask::Attack { name: Some("a::f".into()), since: Some("v1".into()) })));
+        assert_eq!(asked("attack"), Some(Ok(Ask::Attack { name: None, since: None, suggest: false })));
+        assert_eq!(asked("attack a::f"), Some(Ok(Ask::Attack { name: Some("a::f".into()), since: None, suggest: false })));
+        assert_eq!(asked("attack --since v1 a::f"), Some(Ok(Ask::Attack { name: Some("a::f".into()), since: Some("v1".into()), suggest: false })));
+        assert_eq!(asked("attack --suggest f"), Some(Ok(Ask::Attack { name: Some("f".into()), since: None, suggest: true })));
         for bad in ["attack a b", "attack --all", "attack --since", "attack --since a --since b", "check --asume x", "check --assume", "check a b", "check --since", "check --since a --since b"] {
             assert!(asked(bad).unwrap().is_err(), "{bad}");
         }

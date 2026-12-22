@@ -21,6 +21,7 @@ pub mod project;
 pub mod promise;
 pub mod receipt;
 pub mod since;
+pub mod suggest;
 pub mod symbols;
 pub mod sys;
 pub mod touch;
