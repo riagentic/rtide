@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.46 — 2026-12-22
+
+- `rtide attack` and Try to fool it make values of the project's own `struct` and `enum` types, so
+  functions that give one back get plain fakes too.
+- Both also try the real code with one part of such a value made wrong at the end, and name each
+  part where Rattle still accepts it: the promise doesn't pin that part down.
+- A function no longer counts as held if no plain fake of it could be tried: it isn't known.
+
 ## v0.5.44 — 2026-12-22
 
 - `rtide attack [NAME]`: tries to fool the project's promises from a terminal, with no window and no
