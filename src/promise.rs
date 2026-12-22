@@ -724,6 +724,8 @@ pub fn definitions(text: &str) -> Vec<(String, String)> {
     }
     const WORDS: &[&str] = &["pub", "abbrev", "unfoldable", "private", "instance", "axiom", "data", "record", "def", "theorem", "lemma", "mutual", "infix", "infixl", "infixr", "ruleset"];
     let mut out: Vec<(String, String)> = vec![];
+    // Those defined here: an equation is of one of them, never of an import.
+    let mut own: BTreeSet<String> = BTreeSet::new();
     for b in blocks {
         let words: Vec<&str> = b.split_whitespace().collect();
         let first = words.iter().copied().find(|w| *w != "pub").unwrap_or("");
@@ -732,12 +734,11 @@ pub fn definitions(text: &str) -> Vec<(String, String)> {
             "from" | "use" => out.extend(imports(b.trim_start_matches("pub "))),
             _ => {
                 let mut rest = words.iter().copied().filter(|w| !WORDS.contains(w) && !w.chars().all(|c| c.is_ascii_digit()));
+                let first = rest.next().unwrap_or("").trim_matches(['◌', '«', '»']).trim_end_matches(':').to_string();
                 // `a <+> b = …`: the operator is what it defines.
-                let known = |w: &str| out.iter().any(|(n, _)| n == w);
-                let name = match words.iter().take_while(|w| !matches!(**w, "=" | ":")).find(|w| !w.contains(is_name) && known(w)) {
-                    Some(op) => op.to_string(),
-                    None => rest.next().unwrap_or("").trim_matches(['◌', '«', '»']).trim_end_matches(':').to_string(),
-                };
+                let operator = || words.iter().take_while(|w| !matches!(**w, "=" | ":")).find(|w| !w.contains(is_name) && own.contains(**w));
+                let name = if own.contains(&first) { first } else { operator().map_or(first, |op| op.to_string()) };
+                own.insert(name.clone());
                 match out.iter_mut().find(|(n, _)| *n == name) {
                     Some((_, t)) => {
                         t.push('\n');
@@ -1074,6 +1075,19 @@ mod tests { fn helper() {} #[test] fn t() {} }
         let files = [("a/src/lib.rt".to_string(), lib.to_string()), ("a/specs/Lib.antt".into(), spec.into())];
         let crates = crates(&[("a".into(), "rattle_library(\n    name = \"a\",\n    axioms = [\"Prim.Axiom.lem\"],\n)\n".into())]);
         promises(&files, &crates)
+    }
+
+    #[test]
+    fn each_equation_belongs_to_what_it_defines() {
+        let antt = "from P use [], ◌∷◌, ◌+◌\n\nabbrev pub living : List Bool → ℕ\nliving [] = 0\nliving (b ∷ rest) = 1 + living rest\n\npub ◌<+>◌ : ℕ → ℕ → ℕ\n(suc a) <+> b = a\na <+> b = b\n\nliving' : ℕ\nliving' = 0 <+> 1\n";
+        let all = definitions(antt);
+        let of = |n: &str| all.iter().find(|(name, _)| name == n).map(|(_, t)| t.lines().count());
+        assert_eq!([of("living"), of("<+>"), of("living'"), of("[]"), of("∷")], [Some(3), Some(3), Some(2), Some(1), Some(1)], "{all:?}");
+        let approved = |antt: &str| {
+            let files = [("specs/Lib.antt", antt), ("src/lib.rt", "fn f(x: &[bool]) -> u8 ensures { result ≡ specs.living x.now } { 0 }")];
+            promises(&files.map(|(p, t)| (p.to_string(), t.to_string())), &[Crate { name: "a".into(), ..Crate::default() }])[0].approved_text()
+        };
+        assert_ne!(approved(antt), approved(&antt.replace("living [] = 0", "living [] = 1")), "an approval covers it");
     }
 
     #[test]
