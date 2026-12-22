@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.44 — 2026-12-22
+
+- `rtide attack [NAME]`: tries to fool the project's promises from a terminal, with no window and no
+  AI. It names each wrong version that Rattle accepts, and exits with 1 if a plain fake got through
+  or a promise couldn't be tried.
+- Try to fool it no longer says that no fake got through when Rattle turned down no wrong version.
+- Two rtides no longer mix their checks in the one working copy: the second says that it is in use.
+
 ## v0.4.42 — 2026-12-22
 
 - `rtide check --since VERSION`: also fails if an approval or a build setting differs from a git
