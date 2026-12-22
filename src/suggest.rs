@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 
 /// Lines tried at most: one check judges them all.
 const LINES: usize = 100;
+/// Tests of the code that two conditions are made of.
+const TESTS: usize = 8;
 /// Values that lines may compare, and numbers of the code among them.
 const INPUTS: usize = 6;
 const NUMBERS: usize = 3;
@@ -35,6 +37,7 @@ enum Kind {
     When,
     Either,
     Bound,
+    Both,
 }
 
 impl Kind {
@@ -42,7 +45,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::Same => "same",
-            Kind::When => "when",
+            Kind::When | Kind::Both => "when",
             Kind::Either => "either",
             Kind::Bound => "bound",
         }
@@ -59,25 +62,46 @@ impl Line {
         self.kind == Kind::Same && value.strip_prefix(&self.about).is_some_and(|r| r.is_empty() || r.starts_with('.'))
     }
 
-    /// `x < 9 → …` as (`x`, whether it is of the values below, how much that
-    /// takes in, what it says then).
-    fn case(&self) -> Option<(&str, bool, i128, &str)> {
-        let (case, said) = self.text.split_once(" → ")?;
-        let (a, strict, b) = case.split_once(" <").map(|(a, b)| (a, true, b)).or_else(|| case.split_once(" ≤").map(|(a, b)| (a, false, b)))?;
-        let b = b.trim_start_matches('ℤ').trim();
-        let number = |t: &str| t.trim_start_matches("pos ").parse::<u32>().ok().map(i128::from);
-        match (number(a), number(b)) {
-            (None, Some(n)) => Some((a, true, 2 * n - i128::from(strict), said)),
-            (Some(n), None) => Some((b, false, -2 * n - i128::from(strict), said)),
-            _ => None,
-        }
+    /// The conditions under which it says something, and what it says then.
+    fn cases(&self) -> Option<(Vec<&str>, &str)> {
+        let (cases, said) = self.text.rsplit_once(" → ").filter(|_| matches!(self.kind, Kind::When | Kind::Both))?;
+        Some((cases.split(" → ").collect(), said))
+    }
+
+    /// How much its conditions take in.
+    fn width(&self) -> i128 {
+        self.cases().map_or(0, |(c, _)| c.into_iter().filter_map(reach).map(|r| r.2).sum())
     }
 
     /// Whether it says all that `other` does.
     fn covers(&self, other: &Line) -> bool {
-        let wider = self.case().zip(other.case()).is_some_and(|(a, b)| (a.0, a.1, a.3) == (b.0, b.1, b.3) && a.2 >= b.2);
+        let wider = self.cases().zip(other.cases()).is_some_and(|((a, said), (b, also))| says(said, also) && a.iter().all(|a| b.iter().any(|b| holds_with(a, b))));
         wider || self.settles(&other.about) || self.weaker.contains(&other.text)
     }
+}
+
+/// `x < 9` as (`x`, whether it is of the values below, how much that takes in).
+fn reach(case: &str) -> Option<(&str, bool, i128)> {
+    let (a, strict, b) = case.split_once(" <").map(|(a, b)| (a, true, b)).or_else(|| case.split_once(" ≤").map(|(a, b)| (a, false, b)))?;
+    let b = b.trim_start_matches('ℤ').trim();
+    let number = |t: &str| t.trim_start_matches("pos ").parse::<u32>().ok().map(i128::from);
+    match (number(a), number(b)) {
+        (None, Some(n)) => Some((a, true, 2 * n - i128::from(strict))),
+        (Some(n), None) => Some((b, false, -2 * n - i128::from(strict))),
+        _ => None,
+    }
+}
+
+/// Whether `a` says all that `b` does: `g.new ≡ g.old` says `g.new.x ≡ g.old.x`.
+fn says(a: &str, b: &str) -> bool {
+    let part = a.split_once(" ≡ ").zip(b.split_once(" ≡ ")).and_then(|((a, x), (b, y))| Some((b.strip_prefix(a)?, y.strip_prefix(x)?)));
+    a == b || part.is_some_and(|(p, q)| p == q && p.starts_with('.'))
+}
+
+/// Whether `a` holds wherever `b` does, as far as their text tells.
+fn holds_with(a: &str, b: &str) -> bool {
+    let within = reach(a).zip(reach(b)).is_some_and(|(a, b)| (a.0, a.1) == (b.0, b.1) && a.2 >= b.2);
+    a == b || within || when(a, "", "").weaker.iter().any(|w| w.strip_suffix(" → ") == Some(b))
 }
 
 /// A line that Rattle judged, and the wrong versions it stops, in words.
@@ -123,8 +147,17 @@ fn values(at: String, ty: &str, types: &Types) -> Vec<Value> {
     [vec![Value { at, ty: ty.into() }], parts].concat()
 }
 
-/// The simple lines that a contract of `p` could have, true or not.
-pub fn lines(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<Line> {
+/// What the lines of a contract can speak of.
+struct Parts {
+    inputs: Vec<Value>,
+    /// What it changes or gives back.
+    outputs: Vec<Value>,
+    numbers: Vec<u128>,
+    /// The body, without its comments and texts.
+    code: String,
+}
+
+fn parts(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Parts {
     let body = sources.iter().find(|(f, _)| *f == p.path).and_then(|(_, t)| t.get(p.body.0..p.body.1)).unwrap_or("");
     let code: String = blanked(&body.chars().collect::<Vec<_>>()).into_iter().collect();
     let types = Types::read(sources, krate, &p.path);
@@ -141,9 +174,15 @@ pub fn lines(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<Li
     numbers.sort();
     numbers.dedup();
     numbers.truncate(NUMBERS);
+    let outputs = changed.chain(returned).flatten().collect();
+    Parts { inputs, outputs, numbers, code }
+}
 
+/// The simple lines that a contract of `p` could have, true or not.
+pub fn lines(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<Line> {
+    let Parts { inputs, outputs, numbers, code } = parts(p, krate, sources);
     let (mut same, mut rest) = (vec![], vec![]);
-    for v in changed.chain(returned).flatten() {
+    for v in outputs {
         // What it was before, else all of its type.
         let old = v.at.replacen(".new", ".old", 1);
         same.extend((old != v.at).then(|| Line::new(format!("{} ≡ {old}", v.at), &v.at, Kind::Same, vec![])));
@@ -151,7 +190,7 @@ pub fn lines(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<Li
         near.sort_by_key(|i| i.at != old);
         near.truncate(INPUTS);
         rest.push(match (signed(&v.ty), v.ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>'))) {
-            (Some(of), _) => about_number(&v.at, &near, &numbers, of, &code),
+            (Some(of), _) => about_number(&v.at, &near, &numbers, of, &code, &inputs),
             _ if v.ty == "bool" => [equal(&v.at, &near, &old), about_truth(&v.at, ["true", "false"], &inputs, &numbers)].concat(),
             (_, Some(t)) => [equal(&v.at, &near, &old), about_option(&v.at, t, &inputs, &numbers)].concat(),
             _ => [equal(&v.at, &near, &old), unless(&v.at, &old, &inputs)].concat(),
@@ -176,7 +215,7 @@ fn unless(v: &str, old: &str, inputs: &[Value]) -> Vec<Line> {
     bools.flat_map(|b| ["true", "false"].map(|is| Line::new(format!("{} ≡ {is} → {v} ≡ {old}", b.at), v, Kind::When, vec![]))).collect()
 }
 
-fn about_number(v: &str, near: &[&Value], numbers: &[u128], signed: bool, code: &str) -> Vec<Line> {
+fn about_number(v: &str, near: &[&Value], numbers: &[u128], signed: bool, code: &str, inputs: &[Value]) -> Vec<Line> {
     let z = if signed { "ℤ" } else { "" };
     let numbers: Vec<String> = numbers.iter().map(|n| if signed { format!("pos {n}") } else { n.to_string() }).collect();
     let near: Vec<&str> = near.iter().map(|i| i.at.as_str()).collect();
@@ -206,8 +245,10 @@ fn about_number(v: &str, near: &[&Value], numbers: &[u128], signed: bool, code: 
             [Line::new(format!("{a} ≤{z} {b} → {v} ≡ {x}"), v, Kind::When, vec![strict.clone()]), Line::new(strict, v, Kind::When, vec![])]
         })
     });
+    let bools = inputs.iter().filter(|i| i.ty == "bool").take(INPUTS).flat_map(|i| ["true", "false"].map(|b| format!("{} ≡ {b}", i.at)));
+    let given = bools.flat_map(|c| all.iter().map(move |x| Line::new(format!("{c} → {v} ≡ {x}"), v, Kind::When, vec![])));
     // Plain ones first: only so many are tried.
-    let when: Vec<Line> = when.collect();
+    let when: Vec<Line> = given.chain(when).collect();
     let (is, order, ors): (Vec<_>, Vec<_>, Vec<_>) = (is.collect(), order.collect(), ors.collect());
     [is, order, ors, when, made].concat()
 }
@@ -242,6 +283,96 @@ fn about_truth(v: &str, sides: [&str; 2], inputs: &[Value], numbers: &[u128]) ->
     relations(inputs, numbers).into_iter().chain(bools).flat_map(|r| sides.map(|s| {
         when(&r, &format!("{v} ≡ {s}"), v)
     })).collect()
+}
+
+/// What the code itself tests, each as (it holds, it does not): `x < 9`, `on`.
+fn tests(code: &str, inputs: &[Value]) -> Vec<[String; 2]> {
+    // `self.now.x` is `self.x` in the code, and `length xs.now` is `xs.len()`.
+    let plain = |at: &str| at.replacen(".now", "", 1).replacen(".old", "", 1);
+    let written = |v: &Value| v.at.strip_prefix("length ").map_or_else(|| plain(&v.at), |l| format!("{}.len()", plain(l)));
+    let value = |t: &str| inputs.iter().find(|i| written(i) == t);
+    let part = |c: &char| is_word(*c) || ".()*&!".contains(*c);
+    let tidy = |t: String| {
+        let mut t = t.trim_start_matches(['*', '&', '!', '(']).to_string();
+        while t.matches(')').count() > t.matches('(').count() && t.ends_with(')') {
+            t.pop();
+        }
+        t
+    };
+    let mut out: Vec<(usize, [String; 2])> = vec![];
+    for (at, _) in code.match_indices(['<', '>', '=', '!']) {
+        let (before, rest) = code.split_at(at);
+        let Some(op) = ["<=", ">=", "==", "!=", "<", ">"].into_iter().find(|o| rest.starts_with(o)) else { continue };
+        let after = &rest[op.len()..];
+        if before.ends_with(['<', '>', '=', '-', '!']) || after.starts_with(['<', '>', '=']) {
+            continue;
+        }
+        let left: Vec<char> = before.trim_end().chars().rev().take_while(part).collect();
+        let (a, b) = (tidy(left.into_iter().rev().collect()), tidy(after.trim_start().chars().take_while(part).collect()));
+        let Some(s) = value(&a).or_else(|| value(&b)).and_then(|v| signed(&v.ty)) else { continue };
+        let side = |t: &str| value(t).map(|v| v.at.clone()).or_else(|| number(t).map(|n| if s { format!("pos {n}") } else { n.to_string() }));
+        let (Some(a), Some(b)) = (side(&a), side(&b)) else { continue };
+        let z = if s { "ℤ" } else { "" };
+        out.push((at, match op {
+            "<" => [format!("{a} <{z} {b}"), format!("{b} ≤{z} {a}")],
+            ">=" => [format!("{b} ≤{z} {a}"), format!("{a} <{z} {b}")],
+            ">" => [format!("{b} <{z} {a}"), format!("{a} ≤{z} {b}")],
+            "<=" => [format!("{a} ≤{z} {b}"), format!("{b} <{z} {a}")],
+            "==" => [format!("{a} ≡ {b}"), format!("{a} ≢ {b}")],
+            _ => [format!("{a} ≢ {b}"), format!("{a} ≡ {b}")],
+        }));
+    }
+    let name = |c: char| is_word(c) || c == '.';
+    for v in inputs.iter().filter(|i| i.ty == "bool") {
+        let w = written(v);
+        let at = code.match_indices(&w).map(|(at, _)| at).find(|at| !code[..*at].ends_with(name) && !code[at + w.len()..].starts_with(name));
+        out.extend(at.map(|at| (at, ["true", "false"].map(|b| format!("{} ≡ {b}", v.at)))));
+    }
+    out.sort();
+    out.into_iter().map(|(_, t)| t).collect()
+}
+
+/// Lines with two conditions, for what no line of `kept` settles: what the
+/// code tests first, then other ways that its inputs compare. Those with one
+/// such condition too, where `simple`, the lines tried before, had none.
+fn pairs(p: &Promise, krate: &Crate, sources: &[(String, String)], simple: &[Line], kept: &[Line]) -> Vec<Line> {
+    let Parts { inputs, outputs, numbers, code } = parts(p, krate, sources);
+    let bools = inputs.iter().filter(|i| i.ty == "bool").map(|i| ["true", "false"].map(|b| format!("{} ≡ {b}", i.at)));
+    let others: Vec<[String; 2]> = relations(&inputs, &numbers).as_chunks().0.to_vec();
+    let mut asked: Vec<[String; 2]> = vec![];
+    for t in tests(&code, &inputs).into_iter().chain(bools).chain(others) {
+        if asked.len() < TESTS && !asked.iter().any(|a| a.contains(&t[0])) {
+            asked.push(t);
+        }
+    }
+    let mut both: Vec<(usize, String)> = vec![];
+    for (j, b) in asked.iter().enumerate() {
+        both.extend(b.iter().map(|b| (j, b.clone())));
+        for (i, a) in asked[..j].iter().enumerate() {
+            both.extend(a.iter().flat_map(|a| b.iter().map(move |b| (i + j, format!("{a} → {b}")))));
+        }
+    }
+    both.sort_by_key(|(far, _)| *far);
+    let mut out: Vec<(usize, Line)> = vec![];
+    for v in outputs.iter().filter(|v| !kept.iter().any(|k| k.settles(&v.at))) {
+        let mut said: Vec<&str> = vec![];
+        // `on → v ≡ key` is two conditions too, and harder to read.
+        let old = format!("{} ≡ {}", v.at, v.at.replacen(".new", ".old", 1));
+        for l in simple.iter().filter(|l| l.about == v.at && (v.ty != "bool" || l.kind != Kind::Same || l.text == old)) {
+            let s = if l.kind == Kind::Same { Some(l.text.as_str()) } else { l.cases().map(|c| c.1) };
+            said.extend(s.filter(|s| !said.contains(s)));
+        }
+        for (i, (_, cases)) in both.iter().enumerate() {
+            let kind = if cases.contains(" → ") { Kind::Both } else { Kind::When };
+            // `x ≡ 0 → … → v ≡ x` is `v ≡ 0` in other words.
+            let known = |s: &str| s.rsplit_once(" ≡ ").is_some_and(|(_, x)| cases.split(" → ").any(|c| c.strip_prefix(x).is_some_and(|r| r.starts_with(" ≡ "))));
+            out.extend(said.iter().filter(|s| !known(s)).enumerate().map(|(n, s)| (i + n, Line::new(format!("{cases} → {s}"), &v.at, kind, vec![]))));
+        }
+    }
+    // The likeliest of each value first: only so many are tried.
+    out.sort_by_key(|(far, _)| *far);
+    let known: BTreeSet<&str> = p.clauses.iter().map(|c| c.text.trim()).chain(simple.iter().map(|l| l.text.as_str())).collect();
+    out.into_iter().map(|(_, l)| l).filter(|l| !known.contains(l.text.as_str()) && !kept.iter().any(|k| k.covers(l))).take(LINES).collect()
 }
 
 fn about_option(v: &str, inner: &str, inputs: &[Value], numbers: &[u128]) -> Vec<Line> {
@@ -314,6 +445,53 @@ fn refused(ok: bool, said: &[String], p: &Promise) -> Option<BTreeSet<usize>> {
     goals.into_iter().collect::<Option<BTreeSet<usize>>>().filter(|g| !g.is_empty())
 }
 
+/// A promise to try lines on, and Rattle to ask.
+struct Bench<'a, C> {
+    p: &'a Promise,
+    text: &'a str,
+    bare: Vec<(String, String)>,
+    check: C,
+}
+
+impl<C: AsyncFnMut(Vec<(String, String)>, Option<String>) -> Result<(bool, Vec<String>), String>> Bench<'_, C> {
+    fn with(&self, body: Option<&str>, lines: &[Line]) -> Vec<(String, String)> {
+        let text = body.map_or(self.text.to_string(), |b| attack::with_body(self.text, self.p, b));
+        let named: Vec<(String, &str)> = lines.iter().enumerate().map(|(i, l)| (format!("{TRIED}{i}"), l.text.as_str())).collect();
+        vec![(self.p.path.clone(), with_named(&text, self.p, &named))]
+    }
+
+    /// Those of `lines` that Rattle proves of the real code.
+    async fn proved(&mut self, mut lines: Vec<Line>) -> Result<Vec<Line>, String> {
+        let p = self.p;
+        // The lines stand right above the body: an error there is of one that Rattle can't read.
+        let first = self.text[..p.body.0].trim_end().lines().count() + 1;
+        while !lines.is_empty() {
+            let files = self.with(None, &lines);
+            let (ok, said) = (self.check)(files, None).await?;
+            let bad: BTreeSet<usize> = attack::faults(&said).iter().filter(|f| !f.open && (p.path.ends_with(&f.path) || f.path.ends_with(&p.path))).filter_map(|f| f.line.checked_sub(first)).filter(|i| *i < lines.len()).collect();
+            let no = if bad.is_empty() { refused(ok, &said, p).ok_or("With more lines in the promise, the project's own proofs don't fit any more.")? } else { bad.clone() };
+            lines = lines.into_iter().enumerate().filter(|(i, _)| !no.contains(i)).map(|(_, l)| l).collect();
+            if bad.is_empty() {
+                break;
+            }
+        }
+        Ok(lines)
+    }
+
+    /// Which of `lines` stop this wrong version, by number.
+    async fn stops(&mut self, body: &str, lines: &[Line]) -> Result<BTreeSet<usize>, String> {
+        let fake = self.with(Some(body), lines);
+        let (ok, said) = (self.check)(fake.clone(), None).await?;
+        let mut no = refused(ok, &said, self.p);
+        // It got through without the real code's proofs, then.
+        if no.is_none() && !self.bare.is_empty() {
+            let (ok, said) = (self.check)([fake, self.bare.clone()].concat(), None).await?;
+            no = refused(ok, &said, self.p);
+        }
+        Ok(no.into_iter().flatten().filter(|i| *i < lines.len()).collect())
+    }
+}
+
 /// Looks for lines that stop what got through in `trial`. `check` is as for
 /// `attack::attack`; `shown` gets how far it is: (done, of).
 pub async fn suggest(
@@ -321,7 +499,7 @@ pub async fn suggest(
     krate: &Crate,
     sources: &[(String, String)],
     trial: &Trial,
-    mut check: impl AsyncFnMut(Vec<(String, String)>, Option<String>) -> Result<(bool, Vec<String>), String>,
+    check: impl AsyncFnMut(Vec<(String, String)>, Option<String>) -> Result<(bool, Vec<String>), String>,
     mut shown: impl FnMut(usize, usize),
 ) -> Result<Hints, String> {
     let through: Vec<&attack::Attack> = trial.rows.iter().filter(|(_, e)| *e == Some(Ended::Fooled)).map(|(a, _)| a).collect();
@@ -333,64 +511,49 @@ pub async fn suggest(
         return Err("Its promise is of a kind that rtide can't add a line to.".into());
     }
     let text = sources.iter().find(|(f, _)| *f == p.path).map_or("", |(_, t)| t);
-    let bare = attack::bare(p, krate, sources);
-    let with = |body: Option<&str>, lines: &[Line]| {
-        let text = body.map_or(text.to_string(), |b| attack::with_body(text, p, b));
-        let named: Vec<(String, &str)> = lines.iter().enumerate().map(|(i, l)| (format!("{TRIED}{i}"), l.text.as_str())).collect();
-        vec![(p.path.clone(), with_named(&text, p, &named))]
-    };
-    let lines = lines(p, krate, sources);
-    if through.is_empty() || lines.is_empty() {
+    let simple = lines(p, krate, sources);
+    if through.is_empty() || simple.is_empty() {
         return Ok(hints);
     }
-    let steps = through.len() + 3;
+    let mut bench = Bench { p, text, bare: attack::bare(p, krate, sources), check };
+    let mut steps = through.len() + 3;
     // First what says all of a value: then no more need be asked of that one.
-    let (mut same, rest): (Vec<Line>, Vec<Line>) = lines.into_iter().partition(|l| l.kind == Kind::Same);
-    same.truncate(LINES);
-    let mut kept = vec![];
-    for round in [0, 1] {
-        shown(round, steps);
-        let mut lines = if round == 0 { std::mem::take(&mut same) } else { rest.iter().filter(|l| !kept.iter().any(|k: &Line| k.settles(&l.about))).take(LINES).cloned().collect() };
-        if lines.is_empty() {
-            continue;
-        }
-        // The lines stand right above the body: an error there is of one that Rattle can't read.
-        let first = text[..p.body.0].trim_end().lines().count() + 1;
-        kept.extend(loop {
-            let (ok, said) = check(with(None, &lines), None).await?;
-            let bad: BTreeSet<usize> = attack::faults(&said).iter().filter(|f| !f.open && (p.path.ends_with(&f.path) || f.path.ends_with(&p.path))).filter_map(|f| f.line.checked_sub(first)).filter(|i| *i < lines.len()).collect();
-            if !bad.is_empty() {
-                lines = lines.into_iter().enumerate().filter(|(i, _)| !bad.contains(i)).map(|(_, l)| l).collect();
-                continue;
-            }
-            let no = refused(ok, &said, p).ok_or("With more lines in the promise, the project's own proofs don't fit any more.")?;
-            break lines.into_iter().enumerate().filter(|(i, _)| !no.contains(i)).map(|(_, l)| l).collect::<Vec<_>>();
-        });
-    }
-    if kept.is_empty() {
-        return Ok(hints);
-    }
+    let (same, rest): (Vec<&Line>, Vec<&Line>) = simple.iter().partition(|l| l.kind == Kind::Same);
+    shown(0, steps);
+    let mut kept = bench.proved(same.into_iter().take(LINES).cloned().collect()).await?;
+    shown(1, steps);
+    let rest = rest.into_iter().filter(|l| !kept.iter().any(|k| k.settles(&l.about))).take(LINES).cloned().collect();
+    kept.extend(bench.proved(rest).await?);
     let mut stops: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); kept.len()];
-    for (n, a) in through.iter().enumerate() {
+    for (n, a) in through.iter().enumerate().filter(|_| !kept.is_empty()) {
         shown(n + 2, steps);
-        let fake = with(Some(&a.body), &kept);
-        let (ok, said) = check(fake.clone(), None).await?;
-        let mut no = refused(ok, &said, p);
-        // It got through without the real code's proofs, then.
-        if no.is_none() && !bare.is_empty() {
-            let (ok, said) = check([fake, bare.clone()].concat(), None).await?;
-            no = refused(ok, &said, p);
-        }
-        for i in no.into_iter().flatten().filter(|i| *i < kept.len()) {
+        for i in bench.stops(&a.body, &kept).await? {
             stops[i].insert(n);
         }
+    }
+    // Two conditions only for what still gets through.
+    let left: Vec<usize> = (0..through.len()).filter(|n| !stops.iter().any(|s| s.contains(n))).collect();
+    let two = if left.is_empty() { vec![] } else { pairs(p, krate, sources, &simple, &kept) };
+    if !two.is_empty() {
+        steps += left.len() + 1;
+        shown(through.len() + 2, steps);
+        let two = bench.proved(two).await?;
+        let mut more = vec![BTreeSet::new(); two.len()];
+        for (i, n) in left.iter().enumerate().filter(|_| !two.is_empty()) {
+            shown(through.len() + 3 + i, steps);
+            for l in bench.stops(&through[*n].body, &two).await? {
+                more[l].insert(*n);
+            }
+        }
+        kept.extend(two);
+        stops.extend(more);
     }
     let (picked, cover) = best(&kept, &stops);
     if !picked.is_empty() {
         // As they would stand in the project, once more.
         shown(steps - 1, steps);
         let all: Vec<&Line> = picked.iter().map(|i| &kept[*i]).collect();
-        let (ok, said) = check(vec![(p.path.clone(), with_lines(text, p, &all))], None).await?;
+        let (ok, said) = (bench.check)(vec![(p.path.clone(), with_lines(text, p, &all))], None).await?;
         if attack::judge(ok, &said, p) != Ended::Fooled {
             return Err("Rattle didn't prove the lines that it had proved one by one.".into());
         }
@@ -404,7 +567,7 @@ pub async fn suggest(
 /// The lines to show, and how many of them it takes to stop all that any stops.
 fn best(lines: &[Line], stops: &[BTreeSet<usize>]) -> (Vec<usize>, usize) {
     let mut order: Vec<usize> = (0..lines.len()).filter(|i| !stops[*i].is_empty()).collect();
-    order.sort_by_key(|i| (std::cmp::Reverse(stops[*i].len()), lines[*i].kind, std::cmp::Reverse(lines[*i].case().map_or(0, |c| c.2)), lines[*i].text.chars().count()));
+    order.sort_by_key(|i| (std::cmp::Reverse(stops[*i].len()), lines[*i].kind, std::cmp::Reverse(lines[*i].width()), lines[*i].text.chars().count()));
     // One that a better line makes needless isn't shown.
     let better = |o: usize, i: usize| lines[o].covers(&lines[i]) && stops[i].is_subset(&stops[o]);
     let ranked = order.clone();
@@ -425,7 +588,8 @@ fn best(lines: &[Line], stops: &[BTreeSet<usize>]) -> (Vec<usize>, usize) {
         if out.len() >= SHOWN {
             break;
         }
-        if !out.contains(&i) && !out.iter().any(|o| lines[*o].covers(&lines[i])) {
+        // Two conditions only where it takes them.
+        if !out.contains(&i) && lines[i].kind != Kind::Both && !out.iter().any(|o| lines[*o].covers(&lines[i])) {
             out.push(i);
         }
     }
@@ -535,5 +699,60 @@ mod tests {
         let on = |n: &[usize]| n.iter().copied().collect::<BTreeSet<_>>();
         assert_eq!(best(&all, &[on(&[0]), on(&[0]), on(&[0]), on(&[1]), on(&[1])]), (vec![3, 1, 0], 2));
         assert_eq!(best(&all[..1], &[on(&[])]), (vec![], 0));
+        let two = [line("x < 9 → y < 9 → r ≡ 1", "r", Kind::Both), line("x ≤ y → r ≡ y", "r", Kind::When)];
+        assert_eq!(best(&two, &[on(&[0]), on(&[0])]), (vec![1], 1));
+        assert_eq!(best(&two, &[on(&[0]), on(&[1])]).1, 2);
+    }
+
+    #[test]
+    fn two_conditions_are_of_what_the_code_tests() {
+        let of = |text: &str| {
+            let (p, k, s) = read(text);
+            pairs(&p, &k, &s, &lines(&p, &k, &s), &[]).into_iter().map(|l| l.text).collect::<Vec<_>>()
+        };
+        let door = of("fn door(key: bool, power: bool) -> bool { key && power }");
+        assert_eq!(door.len(), 8, "{door:#?}");
+        assert!(door.contains(&"key ≡ true → power ≡ true → result ≡ true".into()));
+        let has = |code: &str, line: &str| assert!(of(code).contains(&line.to_string()), "{line} in {:#?}", of(code));
+        has("struct P { x: u8, on: bool }\nfn f(p: &mut P) { if p.on && p.x < 9 { p.x += 1; } }", "p.old.on ≡ true → p.old.x < 9 → p.new.x ≡ p.old.x + 1");
+        has("fn f(xs: &[u8], n: usize, on: bool) -> bool { if (n >= xs.len()) { return false; } on }", "n < length xs.now → on ≡ true → result ≡ true");
+        has("fn f(a: i32, b: &i32) -> i32 { if a > 3 && *b == 0 { a } else { 0 } }", "pos 3 <ℤ a → b.now ≡ pos 0 → result ≡ a");
+        assert!(of("fn f(a: u8) -> u8 { if a < 200 { a + 1 } else { a } }").len() <= LINES);
+        has("fn f(age: u8, member: bool) -> u8 { if age < 18 && member { 5 } else { 9 } }", "18 ≤ age → result ≡ 9");
+        assert!(of("fn f() -> bool { true }").is_empty());
+    }
+
+    #[test]
+    fn a_simpler_line_hides_one_with_two_conditions() {
+        let line = |t: &str, kind| Line::new(t.into(), "r", kind, vec![]);
+        let (one, wide, two) = (line("x < 9 → r ≡ 1", Kind::When), line("x ≤ y → r ≡ 1", Kind::When), line("on ≡ true → x < 5 → r ≡ 1", Kind::Both));
+        assert!(one.covers(&two) && !two.covers(&one));
+        assert!(wide.covers(&line("on ≡ true → x < y → r ≡ 1", Kind::Both)) && !wide.covers(&two));
+        assert!(!one.covers(&line("on ≡ true → x < 5 → r ≡ 2", Kind::Both)) && !one.covers(&line("on ≡ true → x < 10 → r ≡ 1", Kind::Both)));
+        assert!(line("on ≡ true → x < 9 → r ≡ 1", Kind::Both).covers(&two));
+        let whole = line("on ≡ true → g.new ≡ g.old", Kind::When);
+        assert!(whole.covers(&line("on ≡ true → g.new.x ≡ g.old.x", Kind::When)) && !whole.covers(&line("on ≡ true → g.new.x ≡ g.old.y", Kind::When)));
+    }
+
+    #[test]
+    fn two_conditions_are_tried_only_on_what_still_gets_through() {
+        let (p, k, s) = read("fn max(key: bool, power: bool) -> bool\n    ensures { ⊤ }\n{\n    key && power\n}\n");
+        let good = ["key ≡ false → result ≡ false", "power ≡ false → result ≡ false", "key ≡ true → power ≡ true → result ≡ true"];
+        let go = |rows: &[(&str, &str)]| {
+            let mut checks = 0;
+            let check = async |files: Vec<(String, String)>, _: Option<String>| {
+                checks += 1;
+                Ok(answer(&files[0].1, 1, |l, body| match body.trim() {
+                    b if b.starts_with("true") => l.ends_with("false"),
+                    b if b.starts_with("false") => l.ends_with("true"),
+                    _ => !good.contains(&l),
+                }))
+            };
+            let got = aio::rt().block_on(suggest(&p, &k, &s, &trial(rows), check, |done, of| assert!(done < of))).unwrap();
+            (got.all.iter().map(|h| h.line.text.clone()).collect::<Vec<_>>(), got.left.len(), checks)
+        };
+        assert_eq!(go(&[("always true", "{ true }")]), (good[..2].iter().map(|l| l.to_string()).collect(), 0, 4));
+        let (all, left, checks) = go(&[("always true", "{ true }"), ("always false", "{ false }")]);
+        assert_eq!((all.len(), all.contains(&good[2].to_string()), left, checks), (3, true, 0, 7));
     }
 }

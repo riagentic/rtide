@@ -36,7 +36,7 @@ person can tell, whoever wrote the code. **Promises** (over the editor, Ctrl+Shi
   or *not tried*. **Attack** (above the list) goes through all that are not tried; stop it when you
   like and go on later.
 - **Suggest a line**: where wrong code got through, tries simple lines (`x ≤ y → result ≡ y`, "this part
-  stays the same") and shows those that Rattle proves of your code and that stop something. One click
+  stays the same"), then ones with two conditions, and shows those that Rattle proves of your code and that stop something. One click
   adds a line to the contract. It knows what the code does, not what you meant: if the code has a
   mistake, a line may promise that mistake, so read it first.
 - **Approve**: kept in the project's `promises.lock`, with the contract and the project's
@@ -108,8 +108,15 @@ itself isn't compared.
 ```
 
 One check judges up to 100 lines, so it takes about one more check (or two) for each version that got through.
-It compares numbers, `bool`s, `Option`s, lengths and the parts of a `struct`, one condition at a time;
-a line that needs a proof of its own isn't shown. It names what no simple line stops.
+It compares numbers, `bool`s, `Option`s, lengths and the parts of a `struct`. If wrong code still gets
+through, it goes on with two conditions, first those that the code itself tests, which takes about one more
+check for each such version:
+
+```
+    + ensures { key ≡ true → power ≡ true → result ≡ true }
+```
+
+A line that needs a proof of its own or three conditions isn't shown. It names what no line stops.
 
 **Results are kept**, from the terminal and the window alike, in `~/.cache/rtide/attacks`: attack a
 project once in a terminal, then read how each promise did in the window. A result counts only while
