@@ -245,6 +245,18 @@ pub(crate) fn is_word(c: char) -> bool {
 /// The text with comments, strings and characters blanked, each `char` in its
 /// place. Clauses are AnTT, whose `--` and `'` are its own: they stay.
 pub(crate) fn blanked(c: &[char]) -> Vec<char> {
+    masked(c, true)
+}
+
+/// The text without its Rust comments, and without the lines that had nothing else.
+pub(crate) fn uncommented_code(text: &str) -> String {
+    let bare: String = masked(&text.chars().collect::<Vec<_>>(), false).into_iter().collect();
+    let lines = text.split('\n').zip(bare.split('\n'));
+    lines.filter_map(|(was, is)| if was == is { Some(is) } else { Some(is.trim_end()).filter(|l| !l.is_empty()) }).collect::<Vec<_>>().join("\n")
+}
+
+/// Comments blanked; strings and characters too, if asked.
+fn masked(c: &[char], strings: bool) -> Vec<char> {
     let mut m = c.to_vec();
     let mut i = 0;
     let blank = |m: &mut Vec<char>, a: usize, b: usize| {
@@ -284,7 +296,9 @@ pub(crate) fn blanked(c: &[char]) -> Vec<char> {
                     i += if c[i] == '\\' { 2 } else { 1 };
                 }
                 i += 1;
-                blank(&mut m, from, i);
+                if strings {
+                    blank(&mut m, from, i);
+                }
             }
             // 'x' and '\n', and no lifetime, nor a prime after a name.
             '\'' if !(i > 0 && is_word(c[i - 1])) && (next == Some(&'\\') || c.get(i + 2) == Some(&'\'')) => {
@@ -293,7 +307,9 @@ pub(crate) fn blanked(c: &[char]) -> Vec<char> {
                     i += 1;
                 }
                 i += 1;
-                blank(&mut m, from, i);
+                if strings {
+                    blank(&mut m, from, i);
+                }
             }
             _ => i += 1,
         }
@@ -679,7 +695,7 @@ fn is_name(c: char) -> bool {
 
 /// The names in AnTT text, and their parts where a name joins some with `-`
 /// or `.` (`types.window-LIMIT`).
-fn names(t: &str) -> BTreeSet<String> {
+pub(crate) fn names(t: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for w in t.split(|c: char| !is_name(c)).filter(|w| !w.is_empty()) {
         out.insert(w.to_string());

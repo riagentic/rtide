@@ -3,22 +3,53 @@
 use crate::attack::{self, Attack, Ended, Trial, Verdict};
 use crate::book::Book;
 use crate::promise::{self, Crate, Promise};
-use crate::{check, sys};
+use crate::since::{self, Since};
+use crate::{check, sys, touch};
 use std::path::Path;
 
 /// Attacks the project's promises, or the one called `name`, and prints how
-/// each did: whether all held. An error: the command asks for what isn't there.
-pub fn attack(root: &Path, name: Option<&str>) -> Result<bool, String> {
-    let root = root.to_string_lossy().into_owned();
-    let ids = picked(&Book::read(root.clone()).all, name)?;
+/// each did: whether all held. With `since`, only those that differ from that
+/// version. An error: the command asks for what isn't there.
+pub fn attack(root: &Path, name: Option<&str>, since: Option<&Since>) -> Result<bool, String> {
+    let now = Book::read(root.to_string_lossy().into_owned());
+    let mut ids = picked(&now.all, name)?;
+    let was = since.map(|s| s.book(root)).transpose()?;
+    if let (Some(was), None) = (&was, name) {
+        ids.extend(lost(&was.all, &now.all));
+    }
     if ids.is_empty() {
         println!("✗ No function here has a contract: there is no promise to attack.");
         return Ok(false);
     }
+    if let (Some(s), Some(was)) = (since, &was) {
+        let settings = s.settings(root);
+        for l in &settings {
+            println!("{l}");
+        }
+        let all = ids.len();
+        let why = touched(was, &now, ids, !settings.is_empty());
+        for (id, why) in &why {
+            println!("· {id}: {why}");
+        }
+        println!("· {} skipped: as in {}, with all that they rest on", all - why.len(), s.name);
+        if let Some(r) = since::rattle(root) {
+            println!("· Rattle itself is not compared: {r}");
+        }
+        if why.is_empty() {
+            println!("✓ Nothing to attack");
+            return Ok(true);
+        }
+        ids = why.into_iter().map(|(id, _)| id).collect();
+    }
+    let root = now.root;
     let lab = sys::lab(&sys::home());
     // The book is the copy's own, so it fits what is attacked.
     let stocked = sys::hold_lab(&lab).and_then(|held| sys::stock_lab(&root, &lab).map(|()| (held, Book::read(lab.clone()))));
     let (_held, book) = match stocked {
+        Ok((_, copy)) if since.is_some() && copy.digest != now.digest => {
+            println!("✗ The code changed while it was compared: try again.");
+            return Ok(false);
+        }
         Ok(s) => s,
         Err(e) => {
             println!("✗ {e}");
@@ -37,6 +68,21 @@ pub fn attack(root: &Path, name: Option<&str>) -> Result<bool, String> {
     }
     println!("{held} of {} held{}", ids.len(), if held == ids.len() { ": a good sign, not a proof that they say all you mean" } else { "" });
     Ok(held == ids.len())
+}
+
+/// The functions that lost their whole contract: with none, they aren't
+/// promises any more, but that is no reason to say nothing of them.
+fn lost(was: &[Promise], now: &[Promise]) -> Vec<String> {
+    let had = |p: &Promise| was.iter().any(|o| o.id == p.id && !o.clauses.is_empty());
+    now.iter().filter(|p| p.clauses.is_empty() && had(p)).map(|p| p.id.clone()).collect()
+}
+
+/// Those of `ids` to attack again, and why. `all`: a build setting differs,
+/// which may change what Rattle says of any.
+fn touched(was: &Book, now: &Book, ids: Vec<String>, all: bool) -> Vec<(String, String)> {
+    let why = touch::since(was, now);
+    let one = |id: &String| if all { Some("a build setting changed".into()) } else { why(now.all.iter().find(|p| p.id == *id)?) };
+    ids.into_iter().filter_map(|id| one(&id).map(|w| (id, w))).collect()
 }
 
 /// The names of the promises to attack. `name` may leave out its first parts.
@@ -150,6 +196,18 @@ mod tests {
         assert_eq!(of(Some("quiet")).unwrap(), ["a::m::quiet"]);
         assert!(of(Some("f")).unwrap_err().contains("a::m::f"));
         assert!(of(Some("uiet")).is_err());
+    }
+
+    #[test]
+    fn only_what_differs_is_attacked_again() {
+        let was = book("mod m;\nfn g(x: u8) -> u8 ensures { result ≡ x } { x }");
+        let of = |now: &Book, all: bool| {
+            let ids = [picked(&now.all, None).unwrap(), lost(&was.all, &now.all)].concat();
+            touched(&was, now, ids, all).into_iter().map(|(id, why)| format!("{id}: {why}")).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&was, false), Vec::<String>::new());
+        assert_eq!(of(&was, true), ["a::g: a build setting changed", "a::m::f: a build setting changed"]);
+        assert_eq!(of(&book("mod m;\nfn g(x: u8) -> u8 { x }"), false), ["a::g: its promise changed"], "a lost contract isn't passed over");
     }
 
     #[test]

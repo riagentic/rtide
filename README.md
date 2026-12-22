@@ -67,6 +67,7 @@ writes the code can find a weak promise before you read it. It needs no AI.
 ```sh
 rtide attack                    # every promise of the project around this folder
 rtide attack NAME               # just one, as `max` or `crate::module::max`
+rtide attack --since VERSION    # only what changed since a git version
 ```
 
 ```
@@ -83,6 +84,13 @@ settle it, it is listed as not known. A type with generics or parts private to a
 can't be made: if no plain fake can be tried, the promise counts as not known. Rattle checks every
 wrong version (at most 16 parts and 10 other small mistakes per function), so a big project takes
 long.
+
+**`--since`** makes that short enough for each change: it attacks a function only if its promise,
+code or proofs differ from that version (a commit, tag or branch), or something that they name does:
+a type, a constant, a definition, the contract of a function it calls. It says why for each, and how
+many it skipped. A changed build setting or tactic goes for all of them, and so does what it can't
+tell. A skipped function isn't known to be good, only unchanged: attack everything once first. Rattle
+itself isn't compared.
 
 **Local AI, if you want it**: with a local AI server (OpenAI-style API on `127.0.0.1:7844`) running, a
 model can explain a promise, draft one from your words, or change a function's body and `proofs/`
@@ -141,7 +149,7 @@ The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
 their traps and approvals; `attack.rs`; `example.rs`: wrong code tried on small examples;
 `types.rs`: values of the project's own types, for both; `receipt.rs`; `check.rs` and `since.rs`:
-`rtide check`; `fool.rs`: `rtide attack`;
+`rtide check`; `fool.rs`: `rtide attack`; `touch.rs`: what a change touches, for its `--since`;
 `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 

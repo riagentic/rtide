@@ -174,6 +174,11 @@ pub fn stop_build(rattle: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether [`list_tree`] leaves it out.
+fn skipped(name: &str, dir: bool) -> bool {
+    name.starts_with("bazel-") || (dir && (name.starts_with('.') || name == "target" || name == "node_modules"))
+}
+
 /// A project's files, relative to it, in tree order: folders first, then
 /// by name. Leaves out hidden folders and Bazel's output links.
 pub fn list_tree(root: &str) -> Vec<(String, bool)> {
@@ -184,8 +189,7 @@ pub fn list_tree(root: &str) -> Vec<(String, bool)> {
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let dir = e.file_type().ok()?.is_dir();
-                let skip = name.starts_with("bazel-") || (dir && (name.starts_with('.') || name == "target" || name == "node_modules"));
-                (!skip).then_some((name, dir))
+                (!skipped(&name, dir)).then_some((name, dir))
             })
             .collect();
         items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
@@ -239,10 +243,16 @@ pub fn tests(root: &str, entries: &[(String, bool)], targets: &[crate::project::
         .collect()
 }
 
+/// Whether [`sources`] has the project's file of that path.
+pub fn is_source(path: &str) -> bool {
+    let (dirs, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let counts = [".rt", ".rs", ".antt"].iter().any(|e| name.ends_with(e)) || matches!(name, "BUILD.bazel" | "BUILD" | "MODULE.bazel");
+    counts && !skipped(name, false) && !dirs.split('/').any(|d| skipped(d, true))
+}
+
 /// What a project's promises and its receipt are read from: its Rattle, AnTT and Bazel files.
 pub fn sources(root: &str, entries: &[(String, bool)]) -> Vec<(String, String)> {
-    let counts = |p: &str| [".rt", ".rs", ".antt"].iter().any(|e| p.ends_with(e)) || matches!(p.rsplit('/').next(), Some("BUILD.bazel" | "BUILD" | "MODULE.bazel"));
-    entries.iter().filter(|(p, dir)| !dir && counts(p)).filter_map(|(p, _)| Some((p.clone(), read_text(&format!("{root}/{p}")).ok()?))).collect()
+    entries.iter().filter(|(p, dir)| !dir && is_source(p)).filter_map(|(p, _)| Some((p.clone(), read_text(&format!("{root}/{p}")).ok()?))).collect()
 }
 
 /// What the project's built programs assume, as Rattle listed it for each.

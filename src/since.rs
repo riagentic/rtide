@@ -1,7 +1,9 @@
-//! `rtide check --since VERSION`: what a git version you trust says of the
-//! approvals and the build, against what the project says now. Whoever writes
-//! the code can edit those files too; here no such edit passes unseen.
-use crate::promise::{self, LOCK_FILE};
+//! `--since VERSION`: what a git version says of the project, against what it
+//! says now. `rtide check` compares approvals and the build with a version you
+//! trust: whoever writes the code can edit those files too, and here no such
+//! edit passes unseen. `rtide attack` leaves out what is as it was.
+use crate::book::Book;
+use crate::promise::{self, LOCK_FILE, Locks};
 use crate::sys;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -41,7 +43,27 @@ impl Since {
     /// Each approval and build setting that isn't as it was. `loaded`: the
     /// build code the project's BUILD files load.
     pub fn changed(&self, root: &Path, loaded: &[String]) -> Vec<String> {
-        let mut todo: Vec<String> = FIXED.map(String::from).to_vec();
+        let mut out = self.differing(root, loaded, &FIXED);
+        if !out.is_empty() {
+            out.push("If you accept that: commit it, and give --since that commit.".into());
+        }
+        out
+    }
+
+    /// Each build setting that isn't as it was; approvals change no attack.
+    pub fn settings(&self, root: &Path) -> Vec<String> {
+        self.differing(root, &[], &FIXED[1..])
+    }
+
+    /// The project's Rattle, AnTT and BUILD files as they were.
+    pub fn book(&self, root: &Path) -> Result<Book, String> {
+        let paths = self.listed.iter().filter(|p| sys::is_source(p));
+        let one = |p: &String| Ok((p.clone(), String::from_utf8_lossy(&self.old(root, p)?.unwrap_or_default()).into_owned()));
+        Ok(Book::of(paths.map(one).collect::<Result<_, String>>()?, Locks::new()))
+    }
+
+    fn differing(&self, root: &Path, loaded: &[String], fixed: &[&str]) -> Vec<String> {
+        let mut todo: Vec<String> = fixed.iter().map(|p| p.to_string()).collect();
         todo.extend(self.listed.iter().filter(|p| builds(p)).cloned());
         todo.extend(wrappers(root));
         todo.extend(loaded.iter().cloned());
@@ -61,9 +83,6 @@ impl Since {
             }
         }
         out.sort();
-        if !out.is_empty() {
-            out.push("If you accept that: commit it, and give --since that commit.".into());
-        }
         out
     }
 }
