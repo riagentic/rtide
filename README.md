@@ -9,7 +9,7 @@ see what your code really promises, attack those promises, and approve the ones 
 > Unofficial: rtide is an independent project, not made or endorsed by Anthropic.
 > It runs on x86-64 Linux with AVX2, as Rattle does.
 
-![rtide: writing a function with completion, running it, switching the theme](docs/rtide-demo.gif)
+![rtide: a weak promise lets three fakes through; it is made exact, none passes, and it is approved](docs/rtide-demo.gif)
 
 | Area | What it does |
 |---|---|
