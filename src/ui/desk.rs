@@ -699,13 +699,10 @@ fn Card(p: Promise) -> View {
 
 #[component]
 fn ClauseText(text: String) -> View {
-    let lines = highlight::spans(&text, Lang::Antt);
-    let n = lines.len();
+    let lines = highlight::spans(&text, Lang::Antt).into_iter().enumerate();
+    let runs = lines.flat_map(|(i, runs)| (i > 0).then(|| (Default::default(), "\n".into())).into_iter().chain(runs));
     rsx! {
-        for (i, runs) in lines.into_iter().enumerate() {
-            for (j, (class, t)) in runs.into_iter().enumerate() { span { key: "{i}.{j}", class: "{class}", "{t}" } }
-            if i + 1 < n { "\n" }
-        }
+        for (i, (class, t)) in runs.enumerate() { span { key: "{i}", class: "{class}", "{t}" } }
     }
 }
 
