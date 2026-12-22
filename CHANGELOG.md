@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.53 — 2026-12-22
+
+- The results of attacks are kept, from `rtide attack` and the window alike, and shown in the list of
+  promises: held, weak, unclear or not tried. A result stops counting when the promise, its code or
+  proofs, something they use, a build setting or your Rattle changes.
+- Attack all promises that are not tried yet with one button; stop it when you like and go on later.
+- A promise that is weak or that nobody attacked says so beside Approve, and the receipt lists which
+  held, which are weak and which were never attacked.
+- An attack that you stop no longer looks as if it still ran.
+
 ## v0.8.51 — 2026-12-22
 
 - `rtide attack --since VERSION`: attacks only the functions that changed since that git version, or
