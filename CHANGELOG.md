@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.42 — 2026-12-22
+
+- `rtide check --since VERSION`: also fails if an approval or a build setting differs from a git
+  version you trust, and shows how, so whoever writes the code can't quietly change either.
+- `rtide check` fails if a BUILD file makes something else under the name of an approved crate.
+
 ## v0.3.40 — 2026-12-22
 
 - `rtide check`: says in a terminal, with no window, whether a project keeps its approved promises,
