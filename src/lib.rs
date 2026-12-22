@@ -6,6 +6,7 @@
 //! `Ide` cell; what a session sees come and go (a job's output, the
 //! machine's probe, the editor's text) lives in `ui`'s globals.
 
+pub mod ai;
 pub mod attack;
 pub mod doctor;
 pub mod edit;
@@ -115,6 +116,10 @@ pub struct Ide {
     pub output_px: u32,
     /// The middle shows the project's promises, not the editor.
     pub desk: bool,
+    /// The person wants no AI at all.
+    pub ai_off: bool,
+    /// The model the local AI server runs for rtide; `None`: the one it picks for code.
+    pub ai_model: Option<String>,
 }
 
 #[aio::methods]
@@ -171,6 +176,10 @@ impl Ide {
         aio::ensure!(!on || self.current.is_some(), "Open a project first.");
         self.desk = on;
         Ok(())
+    }
+
+    pub fn set_ai(&mut self, on: bool, model: Option<String>) {
+        (self.ai_off, self.ai_model) = (!on, model);
     }
 
     /// Closes a tab; the editor's own gives way to the one after it, else before.

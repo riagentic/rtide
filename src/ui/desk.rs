@@ -1,6 +1,7 @@
 //! The promise desk: what each function promises, to read, attack and
-//! approve; and the receipt of what is proved. Checks run in the lab, a copy:
-//! the project's files stay as they are.
+//! approve; the receipt of what is proved; and, if wanted, a local AI's help.
+//! Checks and the AI work in the lab, a copy: the project's files change only
+//! when the person says so.
 use super::center::go_to;
 use super::{JOB, refresh, save};
 use crate::attack::{self, Attack, Ended};
@@ -8,7 +9,7 @@ use crate::highlight::{self, Lang};
 use crate::prelude::*;
 use crate::promise::{self, Clause, Crate, Lock, Locks, Promise};
 use crate::receipt::{self, Built};
-use crate::sys;
+use crate::{ai, sys};
 use aio::kit::{Alert, Button, EmptyState, Size, Tone, Variant, toast, use_interval};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +63,15 @@ struct Trial {
     rows: Vec<(Attack, Option<Ended>)>,
 }
 
+/// Changes the AI worked out in the lab, for the person to take or leave.
+#[derive(Clone, Debug, PartialEq)]
+struct Proposal {
+    id: String,
+    said: String,
+    /// (path in the project, its text now, its text then).
+    files: Vec<(String, String, String)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Show {
     All,
@@ -78,10 +88,16 @@ static BUILT: Global<Option<Built>> = Global::new(|| None);
 /// The sources the running build was given, and their project.
 static BUILDING: Global<(String, u64)> = Global::new(|| (String::new(), 0));
 static TRIALS: Global<BTreeMap<String, Trial>> = Global::new(BTreeMap::new);
+/// The AI's explanations: (what about, its words).
+static TOLD: Global<BTreeMap<String, (String, String)>> = Global::new(BTreeMap::new);
+static PROPOSED: Global<Option<Proposal>> = Global::new(|| None);
 /// What runs in the lab, and for which promise: one thing at a time.
 static RUN: Global<Option<(String, String)>> = Global::new(|| None);
 static STOP: AtomicBool = AtomicBool::new(false);
 static CHECKING: Global<Option<tokio::task::AbortHandle>> = Global::new(|| None);
+/// The local AI server's models; `None`: it isn't there.
+static MODELS: Global<Option<Vec<String>>> = Global::new(|| None);
+
 /// Reads the project's promises again, off the UI thread.
 pub fn read() {
     let Some(root) = untrack(ide).current.clone() else { return BOOK.set(Book::default()) };
@@ -100,6 +116,8 @@ pub fn forget() {
     PICKED.set(None);
     BUILT.set(None);
     TRIALS.set(BTreeMap::new());
+    TOLD.set(BTreeMap::new());
+    PROPOSED.set(None);
     RECEIPT.set(false);
 }
 
@@ -226,6 +244,12 @@ async fn check(krate: &Crate) -> Result<(bool, Vec<String>), String> {
     Ok((ok.ok_or("Stopped")?, lines))
 }
 
+/// What Rattle itself said, without Bazel's lines.
+fn rattles(lines: &[String]) -> String {
+    let from = lines.iter().position(|l| l.contains("Running command line")).map_or(0, |i| i + 1);
+    lines[from..].join("\n")
+}
+
 fn attack_it(p: Promise) {
     in_lab(&p.clone(), "Checking the real code first…", move |book, krate| async move {
         let p = book.all.iter().find(|x| x.id == p.id).cloned().unwrap_or(p);
@@ -248,6 +272,204 @@ fn attack_it(p: Promise) {
             shown(&trial);
         }
         Ok(())
+    });
+}
+
+/// Asks the local AI, off the UI thread.
+async fn ask(talk: Vec<ai::Turn>, id: &str, what: &str) -> Result<String, String> {
+    let model = untrack(ide).ai_model.clone().unwrap_or_else(|| ai::MODEL.into());
+    note(id, format!("{what}: waiting for the model…"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let asked = aio::rt().spawn_blocking(move || ai::ask(ai::URL, &model, &talk, &STOP, |thought, said| _ = tx.send((thought, said))));
+    let mut last = 0;
+    while let Some((thought, said)) = rx.recv().await {
+        // Now and then: each note draws the bar again.
+        if thought + said >= last + 200 {
+            last = thought + said;
+            note(id, if said == 0 { format!("{what}: the model is thinking ({thought} characters)") } else { format!("{what}: the model answers ({said} characters)") });
+        }
+    }
+    asked.await.map_err(|e| e.to_string())?
+}
+
+fn explain_it(p: Promise) {
+    if RUN.with_untracked(Option::is_some) {
+        return toast("Something is being checked: stop it first.", Tone::Warn);
+    }
+    STOP.store(false, Ordering::Relaxed);
+    let (about, body) = BOOK.with_untracked(|b| (b.about(&p), b.body(&p).to_string()));
+    note(&p.id, "Explaining".into());
+    spawn_forever(async move {
+        match ask(ai::explain(&p, &body), &p.id, "Explaining").await {
+            Ok(t) => TOLD.update(|all| _ = all.insert(p.id.clone(), (about, t))),
+            Err(e) if !STOP.load(Ordering::Relaxed) => toast(e, Tone::Warn),
+            Err(_) => {}
+        }
+        RUN.set(None);
+    });
+}
+
+/// The guide the AI gets: Rattle's own.
+fn skill() -> String {
+    sys::skill(&super::rattle_home())
+}
+
+fn draft_it(p: Promise, wish: String) {
+    PROPOSED.set(None);
+    in_lab(&p.clone(), "Drafting", move |book, krate| async move {
+        let text = book.text(&p.path).to_string();
+        let mut talk = ai::draft(&p, book.body(&p), &wish, &skill());
+        for _ in 0..3 {
+            let answer = ask(talk.clone(), &p.id, "Drafting").await?;
+            talk.push(("assistant", answer.clone()));
+            let next = match ai::clauses(&answer) {
+                Ok(c) => promise::with_clauses(&text, &p, &c),
+                Err(e) => {
+                    talk.push(ai::again(&e));
+                    continue;
+                }
+            };
+            // It may say what `p` promises, and nothing else.
+            let after = promise::promises(&[(p.path.clone(), next.clone())], &book.crates);
+            let before = promise::promises(&[(p.path.clone(), text.clone())], &book.crates);
+            let others = |all: &[Promise]| all.iter().filter(|x| x.id != p.id).cloned().collect::<Vec<_>>();
+            if let Err(e) = promise::same_promises(&others(&before), &others(&after)) {
+                talk.push(ai::again(&e));
+                continue;
+            }
+            note(&p.id, "Rattle reads the draft…".into());
+            put(&p.path, &next).await?;
+            let (ok, lines) = check(&krate).await?;
+            let new = after.iter().find(|x| x.id == p.id).unwrap_or(&p);
+            let said = match attack::judge(ok, &lines, new) {
+                Ended::Unclear(_) => {
+                    talk.push(ai::again(&rattles(&lines)));
+                    continue;
+                }
+                Ended::Fooled => "Rattle proves that the code keeps it.",
+                Ended::Caught(_) => "Rattle can read it, but has no proof that the code keeps it yet.",
+            };
+            PROPOSED.set(Some(Proposal { id: p.id.clone(), said: said.into(), files: vec![(p.path.clone(), text, next)] }));
+            return Ok(());
+        }
+        Err("The model wrote no contract that Rattle can read. Say it another way, or pick another model.".into())
+    });
+}
+
+/// The files an answer makes of the project: `p`'s body and its crate's
+/// proofs, or why it may not.
+fn answered(book: &Book, krate: &Crate, p: &Promise, answer: &str) -> Result<Vec<(String, String, String)>, String> {
+    let mut files: Vec<(String, String, String)> = vec![];
+    for (name, text) in ai::parts(answer) {
+        let path = match name.as_str() {
+            "BODY" => p.path.clone(),
+            f if f.starts_with("proofs/") && f.ends_with(".antt") && !f.contains("..") => {
+                if krate.package.is_empty() { f.to_string() } else { format!("{}/{f}", krate.package) }
+            }
+            f => return Err(format!("{f} is not yours to change: only BODY and files in proofs/.")),
+        };
+        let old = book.text(&path).to_string();
+        let new = if name == "BODY" { attack::with_body(&old, p, text.trim()) } else { text };
+        files.retain(|(f, ..)| *f != path);
+        if new != old {
+            files.push((path, old, new));
+        }
+    }
+    if files.is_empty() {
+        return Err("The answer changes nothing. Give === BODY or === proofs/Lib.antt.".into());
+    }
+    let mut sources = book.sources.clone();
+    for (path, _, new) in &files {
+        match sources.iter_mut().find(|(f, _)| f == path) {
+            Some((_, t)) => t.clone_from(new),
+            None => sources.push((path.clone(), new.clone())),
+        }
+    }
+    let after = promise::promises(&sources, &book.crates);
+    promise::same_promises(&book.all, &after)?;
+    // One block and nothing after it: a constant or a type slipped in behind is no body.
+    if let Some((_, _, new)) = files.iter().find(|(f, ..)| *f == p.path) {
+        let body = after.iter().find(|x| x.id == p.id).and_then(|x| new.get(x.body.0..x.body.1)).unwrap_or("");
+        if attack::with_body(book.text(&p.path), p, body) != *new {
+            return Err("BODY must be the function's one { block } and nothing more.".into());
+        }
+    }
+    Ok(files)
+}
+
+fn write_it(p: Promise) {
+    PROPOSED.set(None);
+    in_lab(&p.clone(), "Checking the code as it is…", move |book, krate| async move {
+        let (ok, lines) = check(&krate).await?;
+        if attack::judge(ok, &lines, &p) == Ended::Fooled {
+            return Err("Rattle proves already that the code keeps this promise.".into());
+        }
+        // Goals open elsewhere stay as they are; no new ones may come.
+        let before: Vec<String> = attack::faults(&lines).into_iter().map(|f| f.what).collect();
+        let folder = if krate.package.is_empty() { "proofs/".to_string() } else { format!("{}/proofs/", krate.package) };
+        let proofs: Vec<(String, String)> = book.sources.iter().filter(|(f, _)| f.starts_with(&folder)).map(|(f, t)| (f[folder.len() - "proofs/".len()..].to_string(), t.clone())).collect();
+        let mut talk = ai::write(&p, book.text(&p.path), &proofs, &rattles(&lines), &skill());
+        for n in 1..=ai::TRIES {
+            let what = format!("Try {n} of {}", ai::TRIES);
+            let answer = ask(talk.clone(), &p.id, &what).await?;
+            talk.push(("assistant", answer.clone()));
+            let files = match answered(&book, &krate, &p, &answer) {
+                Ok(f) => f,
+                Err(e) => {
+                    talk.push(ai::again(&e));
+                    continue;
+                }
+            };
+            note(&p.id, format!("{what}: Rattle checks it…"));
+            let root = book.root.clone();
+            aio::rt().spawn_blocking(move || stock(&root)).await.map_err(|e| e.to_string())??;
+            for (path, _, new) in &files {
+                put(path, new).await?;
+            }
+            let (ok, lines) = check(&krate).await?;
+            let new = attack::faults(&lines).into_iter().any(|f| !before.contains(&f.what));
+            if attack::judge(ok, &lines, &p) == Ended::Fooled && !new {
+                let code = if files.iter().any(|(f, ..)| *f == p.path) { "It changes the code: read that part." } else { "The code stays as it is: only proofs change." };
+                PROPOSED.set(Some(Proposal { id: p.id.clone(), said: format!("Rattle proves that this keeps the promise (try {n}). {code}"), files }));
+                return Ok(());
+            }
+            talk.push(ai::again(&rattles(&lines)));
+        }
+        Err(format!("No proof after {} tries. The project is as it was.", ai::TRIES))
+    });
+}
+
+/// Puts a proposal in the project, if its files are still what it was made from.
+fn take(p: &Proposal) {
+    let root = BOOK.with_untracked(|b| b.root.clone());
+    if !save() {
+        return toast("This file isn't saved yet: choose what to do with it first.", Tone::Warn);
+    }
+    if p.files.iter().any(|(f, old, _)| sys::read_opt(&format!("{root}/{f}")).unwrap_or_default() != *old) {
+        return toast("The files changed since: ask again.", Tone::Warn);
+    }
+    for (f, _, new) in &p.files {
+        let full = format!("{root}/{f}");
+        let made = full.rsplit_once('/').map_or(Ok(()), |(d, _)| std::fs::create_dir_all(d).map_err(|e| e.to_string()));
+        if let Err(e) = made.and_then(|()| sys::write_text(&full, new)) {
+            return toast(format!("Couldn't write {f}: {e}"), Tone::Error);
+        }
+    }
+    PROPOSED.set(None);
+    refresh();
+    read();
+    toast("It is in the project.", Tone::Success);
+}
+
+fn look_for_ai() {
+    if untrack(ide).ai_off {
+        return MODELS.set(None);
+    }
+    spawn(async {
+        let got = aio::rt().spawn_blocking(|| ai::models(ai::URL)).await.ok().flatten();
+        if MODELS.with_untracked(|m| *m != got) {
+            MODELS.set(got);
+        }
     });
 }
 
@@ -276,8 +498,10 @@ pub fn Switch() -> View {
 #[component]
 pub fn Desk() -> View {
     once(read);
+    once(look_for_ai);
     // Another program may write the code: the desk shows what is on disk.
     use_interval(Duration::from_secs(3), true, read);
+    use_interval(Duration::from_secs(20), true, look_for_ai);
     let rows = memo(|| {
         let show = SHOW.get();
         BOOK.with(|b| {
@@ -468,6 +692,7 @@ fn Card(p: Promise) -> View {
                     onclick: move |_| attack_it(tried.clone()), "⚔ Try to fool it" }
             }
             Attacks { p: p.clone() }
+            Helper { p }
         }
     }
 }
@@ -552,6 +777,77 @@ fn verdict(t: &Trial) -> (Tone, &'static str, String) {
         _ if caught == 0 && small == 0 => (Tone::Info, "No attack could be tried", "The reasons are below. It says nothing about the promise.".into()),
         _ if t.proved == Some(false) => (Tone::Info, "Not clear yet", format!("Rattle hasn't proved the real code either, so \"not accepted\" says little.{more}")),
         _ => (Tone::Success, "No simple fake got through", format!("Rattle accepted none of the plain fakes. That is a good sign, not a proof that the promise says all you want.{more}")),
+    }
+}
+
+/// The local AI's help with a promise: nothing here is needed.
+#[component]
+fn Helper(p: Promise) -> View {
+    let off = part(|c| &c.ai_off);
+    let model = part(|c| &c.ai_model);
+    let wish = signal(String::new);
+    let busy = memo(|| RUN.with(Option::is_some));
+    let told = {
+        let p = p.clone();
+        memo(move || {
+            let about = BOOK.with(|b| b.about(&p));
+            TOLD.with(|t| t.get(&p.id).filter(|t| t.0 == about).map(|t| t.1.clone()))
+        })
+    };
+    let id = p.id.clone();
+    let proposed = memo(move || PROPOSED.get().filter(|x| x.id == id));
+    let (say, make, code) = (p.clone(), p.clone(), p.clone());
+    let has_body = p.body != (0, 0);
+    let has_contract = !p.clauses.is_empty();
+    rsx! {
+        section { class: "helper", "data-t": "helper",
+            header {
+                h3 { "Local AI" }
+                if !off.get() && let Some(all) = MODELS.get() {
+                    select { "data-t": "model", "aria-label": "Model", onchange: move |e| _ = act!(set_ai(true, Some(e.value()).filter(|m| m != ai::MODEL))),
+                        for m in all {
+                            option { key: "{m}", value: "{m}", selected: model.with(|x| x.as_deref().unwrap_or(ai::MODEL) == m), if m == ai::MODEL { "the server's pick for code" } else { "{m}" } }
+                        }
+                    }
+                }
+                span { class: "grow" }
+                Button { "data-t": "aiSwitch", size: Size::Sm, variant: Variant::Ghost,
+                    onclick: move |_| { let on = off.get_untracked(); _ = act!(set_ai(on, model.get_untracked())); look_for_ai(); },
+                    if off.get() { "Turn on" } else { "Turn off" } }
+            }
+            if off.get() {
+                p { class: "muted small", "Off. Everything above works without it." }
+            } else if MODELS.with(Option::is_none) {
+                p { class: "muted small", "data-t": "noAi", "No local AI server is running on this machine. Everything above works without it." }
+            } else {
+                div { class: "row",
+                    if has_contract { Button { "data-t": "explain", variant: Variant::Ghost, disabled: busy.get(), onclick: move |_| explain_it(say.clone()), "Explain it" } }
+                    if has_contract && has_body { Button { "data-t": "write", variant: Variant::Ghost, disabled: busy.get(), title: "In a copy: it may change this body and proofs/, never a contract", onclick: move |_| write_it(code.clone()), "Make the code keep it" } }
+                }
+                if let Some(t) = told.get() {
+                    p { class: "told", "data-t": "told", "{t}" }
+                    p { class: "muted small", "A model wrote this and may be wrong: the clauses count." }
+                }
+                if has_body {
+                    div { class: "wish",
+                        input { class: "query grow", "data-t": "wish", "aria-label": "What it should promise", placeholder: "What should it promise? In your own words", value: wish.get(), oninput: move |e| wish.set(e.value()) }
+                        Button { "data-t": "draft", variant: Variant::Ghost, disabled: busy.get() || wish.with(|w| w.trim().is_empty()), onclick: move |_| draft_it(make.clone(), wish.get_untracked()), "Draft it" }
+                    }
+                }
+                if let Some(x) = proposed.get() {
+                    div { class: "proposal", "data-t": "proposal",
+                        strong { "{x.said}" }
+                        for (f, old, new) in x.files.iter().cloned() {
+                            div { key: "{f}", p { class: "muted small", "{f}" } Diff { lines: promise::near(&promise::diff(&old, &new)) } }
+                        }
+                        div { class: "row",
+                            Button { "data-t": "take", variant: Variant::Primary, onclick: move |_| take(&x), "Put it in the project" }
+                            Button { "data-t": "drop", variant: Variant::Ghost, onclick: |_| PROPOSED.set(None), "Drop it" }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -656,6 +952,24 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_may_change_the_body_and_proofs_alone() {
+        let (d, root) = project("answer");
+        let b = Book::read(root);
+        let (p, k) = (b.all[0].clone(), b.crates[0].clone());
+        let got = answered(&b, &k, &p, "=== BODY\n{ y }\n=== proofs/Lib.antt\nfrom a use b\n").unwrap();
+        assert_eq!(got.iter().map(|(f, ..)| f.as_str()).collect::<Vec<_>>(), ["src/lib.rt", "proofs/Lib.antt"]);
+        assert!(got[0].2.contains("ensures { x ≤ result }\n{ y }\nfn quiet"));
+        let no = |a: &str| answered(&b, &k, &p, a).unwrap_err();
+        assert!(no("=== specs/Lib.antt\nx\n").contains("not yours"));
+        assert!(no("=== proofs/../src/lib.antt\nx\n").contains("not yours"));
+        assert!(no("=== BODY\n{ y }\nfn more() {}\n").contains("added"));
+        assert!(no("=== BODY\n{ y }\nconst X: u8 = 1;\n").contains("one { block }"));
+        assert!(no("=== BODY\nensures { ⊤ } { y }\n").contains("contract"));
+        assert!(no("I give up").contains("changes nothing"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn a_verdict_says_no_more_than_the_attacks_showed() {
         let row = |small, e| (Attack { what: "x".into(), body: "{}".into(), small }, e);
         let of = |proved, rows| verdict(&Trial { about: String::new(), proved: Some(proved), rows }).1;
@@ -664,5 +978,25 @@ mod tests {
         assert_eq!(of(true, vec![row(false, Some(Ended::Caught(None))), row(true, Some(Ended::Fooled))]), "No simple fake got through");
         assert_eq!(of(false, vec![row(false, Some(Ended::Caught(None)))]), "Not clear yet");
         assert_eq!(of(true, vec![row(false, Some(Ended::Unclear("x".into())))]), "No attack could be tried");
+    }
+
+    #[test]
+    fn a_proposal_goes_in_only_where_it_was_made_for() {
+        let (d, root) = project("take");
+        let mut ui = TestUi::new(App);
+        let r = root.clone();
+        ui.run(move || _ = act!(add_project(r)));
+        ui.until("the promises", || BOOK.with_untracked(|b| b.all.len() == 2));
+        let made = Proposal { id: "a::max".into(), said: "ok".into(), files: vec![("src/lib.rt".into(), CODE.into(), CODE.replace("{ y } else", "{ x } else")), ("proofs/Lib.antt".into(), String::new(), "new\n".into())] };
+        std::fs::write(d.join("src/lib.rt"), "mine").unwrap();
+        let m = made.clone();
+        ui.run(move || take(&m));
+        assert_eq!(std::fs::read_to_string(d.join("src/lib.rt")).unwrap(), "mine", "the person's edit stays");
+        assert!(!d.join("proofs").exists());
+        std::fs::write(d.join("src/lib.rt"), CODE).unwrap();
+        ui.run(move || take(&made));
+        assert!(std::fs::read_to_string(d.join("src/lib.rt")).unwrap().contains("{ x } else"));
+        assert_eq!(std::fs::read_to_string(d.join("proofs/Lib.antt")).unwrap(), "new\n");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

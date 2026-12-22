@@ -7,6 +7,9 @@
 - Try to fool it: Rattle checks wrong versions of a function; one it accepts shows a weak promise.
 - Approve a promise: `promises.lock` keeps it, and any later change to its meaning shows as a diff.
 - Receipt: what is proved, assumed, left out and not approved; saves as `RECEIPT.md`.
+- Optional local AI, through a server on this machine: explains a promise, drafts one from your words,
+  or works on code and proofs until Rattle accepts them. It can't change a contract, and nothing is
+  written unasked.
 - The editor saves by itself: after a pause in typing and when the window closes. A file another
   program changed is never overwritten without asking, and text that can't be saved stays open.
 - A compile error's `file:line:col` in the output is a link to that place in the editor.

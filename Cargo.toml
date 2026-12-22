@@ -9,7 +9,7 @@ publish = false
 # One place for the aio-rs pin: both crates, the app and the launcher take it
 # from here. `ax pin <version>` moves it.
 [workspace.dependencies]
-aio = { package = "aio-rs", version = "0.8.1", features = ["kit"] }
+aio = { package = "aio-rs", version = "0.8.1", features = ["kit", "outbound"] }
 aio-shell = { package = "aio-rs-shell", version = "0.8.1", default-features = false }
 
 [package]

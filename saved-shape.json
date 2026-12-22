@@ -1,6 +1,8 @@
 {
   "ide": {
     "fields": {
+      "ai_model": "null",
+      "ai_off": "bool",
       "args": {},
       "compiler": "string",
       "current": "null",
@@ -26,6 +28,7 @@
       "remove_project",
       "open_file",
       "show_desk",
+      "set_ai",
       "close_tab",
       "path_moved",
       "show_left",

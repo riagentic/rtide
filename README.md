@@ -37,7 +37,13 @@ person can tell, whoever wrote the code. **Promises** (over the editor, Ctrl+Shi
 - **Receipt**: what the last build proved, what is assumed or left out, which promises nobody
   approved, and what no proof covers. It saves as `RECEIPT.md`.
 
-Attacks run in a copy, `~/.cache/rtide/lab`, never in your project. Bazel keeps about
+**Local AI, if you want it**: with a local AI server (OpenAI-style API on `127.0.0.1:7844`) running, a
+model can explain a promise, draft one from your words, or change a function's body and `proofs/`
+until Rattle proves it. rtide throws away an answer that touches a contract, shows you the rest as a
+diff, and writes nothing until you accept it. It talks to this machine only. Without one, or with
+the AI turned off, everything else works the same.
+
+Attacks and the AI work in a copy, `~/.cache/rtide/lab`, never in your project. Bazel keeps about
 1.3 GB for it; to free that, run `bazel clean --expunge` in the copy, then delete it.
 
 ## The editor
@@ -86,7 +92,7 @@ ax build rtide    # an installable app for this OS
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
-their traps and approvals; `attack.rs`; `receipt.rs`; `highlight.rs`;
+their traps and approvals; `attack.rs`; `receipt.rs`; `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 
 ## License

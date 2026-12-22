@@ -256,7 +256,7 @@ pub fn clock() -> String {
     first_line("date", &["+%H:%M"], None, "/usr/bin:/bin").unwrap_or_default()
 }
 
-/// The copy of a project that attacks work in, never the project
+/// The copy of a project that attacks and the AI work in, never the project
 /// itself. One for all projects: Bazel keeps over a gigabyte beside each.
 pub fn lab(home: &str) -> String {
     format!("{home}/.cache/rtide/lab")
@@ -304,6 +304,11 @@ pub fn put_lab(lab: &str, path: &str, text: &str) -> Result<(), String> {
 /// leaves by itself soon after the last check.
 pub fn lab_args(krate: &crate::promise::Crate) -> Vec<String> {
     ["--max_idle_secs=60", "run", "--color=no", "--curses=no", "--noshow_progress"].map(String::from).into_iter().chain([format!("//{}:{}.dev", krate.package, krate.name)]).collect()
+}
+
+/// Rattle's own guide for writing it, for the AI.
+pub fn skill(rattle: &str) -> String {
+    read_opt(&format!("{rattle}/skills/rattle/SKILL.md")).unwrap_or_default()
 }
 
 /// Where Rattle's own library is, in a checkout.
