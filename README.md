@@ -2,8 +2,9 @@
 
 # rtide
 
-**rtide** (Rattle IDE) is a small desktop IDE for [Rattle](https://github.com/anthropics/rattle),
-built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a project, press Run.
+**rtide** (Rattle IDE) is a small desktop IDE and promise desk for [Rattle](https://github.com/anthropics/rattle),
+built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a project, press Run. Then
+see what your code really promises, attack those promises, and approve the ones you mean.
 
 > Unofficial: rtide is an independent project, not made or endorsed by Anthropic.
 > It runs on x86-64 Linux with AVX2, as Rattle does.
@@ -19,11 +20,33 @@ built with [aio-rs](https://github.com/riagentic/aio-rs). Start it, make a proje
 | Right: **Project** | Run, Debug (gdb backtrace), Test, Build (proves everything), Check proofs (`NAME.dev`), Clean; **Rattle compiler**: Prebuilt or Source; **Arguments** for the program (its input is typed under the output); **Mode**: Proved, Unproved (no proofs, fastest build) or Release (O3, fastest program) |
 | Right: **Rattle** | what Rattle needs on this machine (CPU, gcc, git, curl, Rust, musl target, Bazelisk, the source, the compiler, gdb), with its version and location; each missing piece installs with one click, or **Fix all** |
 
+## Promises
+
+Rattle proves that code keeps its contract. Whether the contract says what you meant, only a
+person can tell, whoever wrote the code. **Promises** (over the editor, Ctrl+Shift+P) is for that:
+
+- **Read**: every function with its contract, each clause also read out in words, and the
+  definitions behind it. Warnings where a clause says less than it seems to: `Some LIMIT` in a
+  pattern matches any value, an `ensures` that never mentions the result, and more.
+- **Try to fool it**: gives the function wrong bodies ("always gives 0", "does nothing", `<=` for
+  `<`) and has Rattle check each. One it accepts shows what the promise lets through. None accepted
+  is a good sign, not a proof that the promise is complete.
+- **Approve**: kept in the project's `promises.lock`, with the contract and the project's
+  definitions behind it. A later change to any of them shows as a diff until you approve it again.
+  Code and proofs may change freely. Rattle's own library isn't tracked.
+- **Receipt**: what the last build proved, what is assumed or left out, which promises nobody
+  approved, and what no proof covers. It saves as `RECEIPT.md`.
+
+Attacks run in a copy, `~/.cache/rtide/lab`, never in your project. Bazel keeps about
+1.3 GB for it; to free that, run `bazel clean --expunge` in the copy, then delete it.
+
+## The editor
+
 The editor saves by itself a second after you stop typing and when the window closes. If another
 program changed or removed the file, it asks before anything is overwritten.
 
 Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, F12, Ctrl+B or Ctrl+click go to a
-definition (found by name, not by type: several places are offered), Ctrl+P go to a file, Ctrl+G go to a line, Ctrl+F find, Ctrl+H replace, Ctrl+Shift+F search the project, Ctrl+/ comment, Ctrl+Space
+definition (found by name, not by type: several places are offered), Ctrl+P go to a file, Ctrl+Shift+P promises, Ctrl+G go to a line, Ctrl+F find, Ctrl+H replace, Ctrl+Shift+F search the project, Ctrl+/ comment, Ctrl+Space
 complete, Ctrl+W close the file, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
 bottom right switches the theme (system, light, dark). New projects share one Bazel cache
 (`~/.cache/rtide/bazel`), so only the first one proves Rattle's standard library.
@@ -62,8 +85,9 @@ ax build rtide    # an installable app for this OS
 ```
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
-readiness checks; `project.rs`: the project template, targets and commands; `highlight.rs`;
-`sys.rs`: all I/O; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
+readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
+their traps and approvals; `attack.rs`; `receipt.rs`; `highlight.rs`;
+`sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 
 ## License
 

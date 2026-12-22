@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 mod buffer;
 mod center;
+mod desk;
 mod goto;
 mod left;
 mod right;
@@ -259,7 +260,9 @@ pub fn act_on(action: Action) {
             if action == Action::Test {
                 ENDED.set(BTreeMap::new());
             }
-            run_job(format!("{}{what}", action.label()), "bazel", args, root, starts, refresh);
+            // What a build proves is the code it was given, not the code at its end.
+            let then = if action == Action::Build { desk::building(&root) } else { refresh };
+            run_job(format!("{}{what}", action.label()), "bazel", args, root, starts, then);
         }
         Err(e) => toast(e, Tone::Warn),
     }
@@ -362,12 +365,14 @@ pub fn App() -> View {
         PROJ.with(|_| ());
         saved.with(|_| ());
         list_tests();
+        desk::read();
     });
     let root = memo(|| PROJ.with(|p| p.root.clone()));
     effect(move || {
         root.with(|_| ());
         ENDED.set(BTreeMap::new());
         PROBLEMS.set(vec![]);
+        desk::forget();
     });
     // First start on a machine that isn't ready: show what's missing.
     effect(move || {
@@ -396,6 +401,7 @@ fn Shell() -> View {
     use_key_claim("mod+w", |_| center::close_open());
     use_key_claim("mod+shift+f", |_| left::open_search());
     use_key_claim("mod+p", |_| goto::ask(""));
+    use_key_claim("mod+shift+p", |_| desk::toggle());
     use_key_claim("mod+g", |_| goto::ask(":"));
     use_key_claim("mod+h", |_| center::open_replace());
     use_key_claim("F1", |_| ABOUT.set(true));
@@ -459,7 +465,7 @@ fn About() -> View {
                     " and AnTT are Anthropic's, under Apache-2.0. Built with "
                     a { href: "https://github.com/riagentic/aio-rs", "aio-rs" } "."
                 }
-                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · F12, Ctrl+B or Ctrl+click go to definition · Ctrl+P go to file · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
+                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · F12, Ctrl+B or Ctrl+click go to definition · Ctrl+P go to file · Ctrl+Shift+P promises · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
             }
         }
     }

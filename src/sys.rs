@@ -239,6 +239,73 @@ pub fn tests(root: &str, entries: &[(String, bool)], targets: &[crate::project::
         .collect()
 }
 
+/// What a project's promises and its receipt are read from: its Rattle, AnTT and Bazel files.
+pub fn sources(root: &str, entries: &[(String, bool)]) -> Vec<(String, String)> {
+    let counts = |p: &str| [".rt", ".rs", ".antt"].iter().any(|e| p.ends_with(e)) || matches!(p.rsplit('/').next(), Some("BUILD.bazel" | "BUILD" | "MODULE.bazel"));
+    entries.iter().filter(|(p, dir)| !dir && counts(p)).filter_map(|(p, _)| Some((p.clone(), read_text(&format!("{root}/{p}")).ok()?))).collect()
+}
+
+/// What the project's built programs assume, as Rattle listed it for each.
+pub fn assumed(root: &str, crates: &[crate::promise::Crate]) -> Vec<String> {
+    let of = |c: &crate::promise::Crate| read_opt(&format!("{root}/bazel-bin/{}/{}.verdict.axioms", c.package, c.name));
+    crates.iter().filter_map(of).flat_map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>()).collect()
+}
+
+/// The time of day, as this machine shows it.
+pub fn clock() -> String {
+    first_line("date", &["+%H:%M"], None, "/usr/bin:/bin").unwrap_or_default()
+}
+
+/// The copy of a project that attacks work in, never the project
+/// itself. One for all projects: Bazel keeps over a gigabyte beside each.
+pub fn lab(home: &str) -> String {
+    format!("{home}/.cache/rtide/lab")
+}
+
+const LAB_MARK: &str = ".rtide-lab";
+
+/// Makes the lab the project's double: what differs is copied, what the
+/// project doesn't have goes (only ever in a folder this made).
+pub fn stock_lab(root: &str, lab: &str) -> Result<(), String> {
+    let say = |e: std::io::Error| format!("{lab}: {e}");
+    let to = Path::new(lab);
+    let mark = to.join(LAB_MARK);
+    if to.exists() && !mark.is_file() && std::fs::read_dir(to).map_err(say)?.next().is_some() {
+        return Err(format!("{lab} holds files that aren't rtide's: move them away first."));
+    }
+    std::fs::create_dir_all(to).map_err(say)?;
+    std::fs::write(&mark, "rtide's working copy of a project; safe to delete.\n").map_err(say)?;
+    let hidden = [".bazelrc", ".bazelversion", "MODULE.bazel.lock"].map(String::from);
+    let files: std::collections::BTreeSet<String> = list_tree(root).into_iter().filter(|(_, d)| !d).map(|(p, _)| p).chain(hidden).filter(|p| Path::new(root).join(p).is_file()).collect();
+    for (p, dir) in list_tree(lab) {
+        if !dir && p != LAB_MARK && !files.contains(&p) {
+            std::fs::remove_file(to.join(&p)).map_err(say)?;
+        }
+    }
+    for p in &files {
+        let (from, to) = (Path::new(root).join(p), to.join(p));
+        let bytes = std::fs::read(&from).map_err(say)?;
+        if std::fs::read(&to).ok().as_ref() != Some(&bytes) {
+            std::fs::create_dir_all(to.parent().unwrap_or(&to)).map_err(say)?;
+            std::fs::write(&to, bytes).map_err(say)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes a file of the lab, by its path in the project.
+pub fn put_lab(lab: &str, path: &str, text: &str) -> Result<(), String> {
+    let full = Path::new(lab).join(path);
+    std::fs::create_dir_all(full.parent().unwrap_or(&full)).map_err(|e| e.to_string())?;
+    write_text(&full.to_string_lossy(), text)
+}
+
+/// Bazel's arguments to check a crate's proofs in the lab. Its server there
+/// leaves by itself soon after the last check.
+pub fn lab_args(krate: &crate::promise::Crate) -> Vec<String> {
+    ["--max_idle_secs=60", "run", "--color=no", "--curses=no", "--noshow_progress"].map(String::from).into_iter().chain([format!("//{}:{}.dev", krate.package, krate.name)]).collect()
+}
+
 /// Where Rattle's own library is, in a checkout.
 pub fn library(rattle: &str) -> String {
     format!("{rattle}/rattle/library")
@@ -511,6 +578,30 @@ mod tests {
         assert_eq!(read_text(&format!("{dir}/src/main.rt")).unwrap(), "fn main() {}\n");
         assert!(new_file(&format!("{dir}/src/a/b.rt")).is_ok());
         assert!(new_file(&format!("{dir}/src/a/b.rt")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_lab_is_the_projects_double_and_never_someone_elses_folder() {
+        let d = scratch("lab");
+        let (root, lab) = (d.join("p"), d.join("lab"));
+        for (p, t) in [("src/lib.rt", "one"), (".bazelrc", "x"), ("old.txt", "x")] {
+            std::fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
+            std::fs::write(root.join(p), t).unwrap();
+        }
+        let (r, l) = (root.to_string_lossy().into_owned(), lab.to_string_lossy().into_owned());
+        stock_lab(&r, &l).unwrap();
+        std::fs::write(lab.join("src/lib.rt"), "attacked").unwrap();
+        std::fs::write(lab.join("src/extra.rt"), "x").unwrap();
+        std::fs::remove_file(root.join("old.txt")).unwrap();
+        stock_lab(&r, &l).unwrap();
+        assert_eq!(list_tree(&l).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), ["src", "src/lib.rt", ".bazelrc", LAB_MARK]);
+        assert_eq!(std::fs::read_to_string(lab.join("src/lib.rt")).unwrap(), "one");
+        let other = d.join("theirs");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("mine.txt"), "keep").unwrap();
+        assert!(stock_lab(&r, &other.to_string_lossy()).is_err());
+        assert!(other.join("mine.txt").is_file());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

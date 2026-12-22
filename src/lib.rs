@@ -6,11 +6,14 @@
 //! `Ide` cell; what a session sees come and go (a job's output, the
 //! machine's probe, the editor's text) lives in `ui`'s globals.
 
+pub mod attack;
 pub mod doctor;
 pub mod edit;
 pub mod highlight;
 pub mod layout;
 pub mod project;
+pub mod promise;
+pub mod receipt;
 pub mod symbols;
 pub mod sys;
 mod ui;
@@ -110,6 +113,8 @@ pub struct Ide {
     pub left_px: u32,
     pub right_px: u32,
     pub output_px: u32,
+    /// The middle shows the project's promises, not the editor.
+    pub desk: bool,
 }
 
 #[aio::methods]
@@ -145,6 +150,7 @@ impl Ide {
             self.current = None;
             self.open = None;
             self.tabs = vec![];
+            self.desk = false;
             self.left = Left::Projects;
         }
     }
@@ -156,7 +162,15 @@ impl Ide {
                 self.tabs.push(p.clone());
             }
         }
+        // A file asked for is a file to see.
+        self.desk &= path.is_none();
         self.open = path;
+    }
+
+    pub fn show_desk(&mut self, on: bool) -> aio::Result {
+        aio::ensure!(!on || self.current.is_some(), "Open a project first.");
+        self.desk = on;
+        Ok(())
     }
 
     /// Closes a tab; the editor's own gives way to the one after it, else before.
@@ -294,6 +308,21 @@ mod tests {
         assert_eq!(h.state().args.iter().map(|(p, a)| (p.as_str(), a.as_str())).collect::<Vec<_>>(), [("/a", "--fast")]);
         h.remove_project("/a".into()).unwrap();
         assert!(h.state().args.is_empty());
+    }
+
+    #[test]
+    fn the_desk_gives_way_to_a_file_that_is_asked_for() {
+        let h = aio::Handle::<Ide>::memory();
+        assert!(h.show_desk(true).is_err(), "no project, no promises");
+        h.add_project("/p".into()).unwrap();
+        h.show_desk(true).unwrap();
+        h.open_file(None).unwrap();
+        assert!(h.state().desk);
+        h.open_file(Some("/p/a".into())).unwrap();
+        assert!(!h.state().desk);
+        h.show_desk(true).unwrap();
+        h.remove_project("/p".into()).unwrap();
+        assert!(!h.state().desk);
     }
 
     #[test]

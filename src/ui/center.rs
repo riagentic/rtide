@@ -177,6 +177,7 @@ async fn remember() {
 /// Shows a file of the open project, where it was left.
 pub async fn switch_to(file: String) {
     if BUF.with_untracked(|b| b.path == file) {
+        act!(show_desk(false));
         return;
     }
     remember().await;
@@ -346,6 +347,7 @@ fn on_key(e: KeyboardEvent) {
         // A dev run's F12 is the window's own (DevTools): Ctrl+B does it there.
         "F12" => _ = spawn(super::goto::definition()),
         _ if ctrl && code == "KeyB" => _ = spawn(super::goto::definition()),
+        _ if ctrl && m.shift() && code == "KeyP" => super::desk::toggle(),
         _ if ctrl && code == "KeyP" => super::goto::ask(""),
         _ if ctrl && code == "KeyG" => super::goto::ask(":"),
         _ if ctrl && code == "KeyW" => close_open(),
@@ -369,10 +371,13 @@ fn on_key(e: KeyboardEvent) {
 
 #[component]
 pub fn Center() -> View {
+    let desk = part(|c| &c.desk);
     rsx! {
         main { class: "center",
-            Editor {}
-            Output {}
+            super::desk::Switch {}
+            if desk.get() { super::desk::Desk {} } else { Editor {} }
+            // The desk has the room until something runs.
+            if !desk.get() || JOB.with(|j| !j.label.is_empty()) { Output {} }
         }
     }
 }
