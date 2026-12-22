@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.11.57 — 2026-12-22
+
+- Suggest a line, and `rtide attack NAME --suggest`: where simple lines don't stop all the wrong code,
+  rtide also tries lines with two conditions, such as `key ≡ true → power ≡ true → result ≡ true`. It
+  starts with what your code itself tests, and shows such a line only if no simpler one does the same.
+- It also finds more lines with one condition, such as `18 ≤ age → result ≡ 9` or one on a `bool`.
+
 ## v0.10.55 — 2026-12-22
 
 - Suggest a line: where wrong code got past a promise, rtide looks for simple lines that stop it, with
