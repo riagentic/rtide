@@ -303,7 +303,7 @@ pub fn put_lab(lab: &str, path: &str, text: &str) -> Result<(), String> {
 /// Bazel's arguments to check a crate's proofs in the lab. Its server there
 /// leaves by itself soon after the last check.
 pub fn lab_args(krate: &crate::promise::Crate) -> Vec<String> {
-    ["--max_idle_secs=60", "run", "--color=no", "--curses=no", "--noshow_progress"].map(String::from).into_iter().chain([format!("//{}:{}.dev", krate.package, krate.name)]).collect()
+    ["--max_idle_secs=60", "run", "--color=no", "--curses=no", "--noshow_progress", crate::project::CACHE].map(String::from).into_iter().chain([format!("//{}:{}.dev", krate.package, krate.name)]).collect()
 }
 
 /// Rattle's own guide for writing it, for the AI.

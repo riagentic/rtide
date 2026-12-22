@@ -67,6 +67,33 @@ pub fn add_toolchain(module: &str, rattle_module: Option<&str>) -> Option<String
     (!module.contains("bazel_dep(name = \"rules_rust\"")).then(|| format!("{}\n{}", module.trim_end(), toolchain(rattle_module)))
 }
 
+/// Rattle's checked standard library, shared by every project: without it each
+/// one proves the library again, for minutes.
+pub const CACHE: &str = "--disk_cache=~/.cache/rtide/bazel";
+
+/// A .bazelrc with the shared cache added, or `None` when it names one. It goes
+/// first, so whatever the file or its imports say later wins.
+pub fn add_cache(bazelrc: &str) -> Option<String> {
+    (!bazelrc.contains("--disk_cache")).then(|| format!("# One cache for every project: it reuses the standard library's proofs.\nbuild {CACHE}\n{bazelrc}"))
+}
+
+/// The proofs/Lib.antt files a project lacks: one for each package that builds
+/// a crate in Rattle's own dialect (`.rt`; Rust's `.rs` needs none).
+pub fn missing_proofs(entries: &[(String, bool)], targets: &[Target]) -> Vec<String> {
+    let mut out: Vec<String> = targets
+        .iter()
+        .filter(|t| t.kind != Kind::Test)
+        .filter_map(|t| t.label.strip_prefix("//")?.split(':').next())
+        .map(|pkg| if pkg.is_empty() { String::new() } else { format!("{pkg}/") })
+        .filter(|at| entries.iter().any(|(p, dir)| !dir && p.ends_with(".rt") && p.starts_with(&format!("{at}src/"))))
+        .map(|at| format!("{at}proofs/Lib.antt"))
+        .filter(|f| !entries.iter().any(|(p, _)| p == f))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The crate (and Bazel target) of project `name`: `my-app` → `my_app`, as Cargo does.
 pub fn crate_name(name: &str) -> String {
     name.replace('-', "_")
@@ -433,6 +460,23 @@ mod tests {
         let fixed = add_toolchain(old, Some(rattle)).unwrap();
         assert!(fixed.starts_with(old) && fixed.contains("bazel_dep(name = \"rules_rust\", version = \"9.9.9\")"));
         assert_eq!(add_toolchain(&fixed, Some(rattle)), None, "once is enough");
+    }
+
+    #[test]
+    fn repair_shares_the_cache_once() {
+        let fixed = add_cache("build --x\n").unwrap();
+        assert!(fixed.contains("\nbuild --disk_cache=~/.cache/rtide/bazel\nbuild --x\n"));
+        assert_eq!(add_cache(&fixed), None);
+        assert!(template("a", "/r", "9", None).iter().any(|(f, t)| *f == ".bazelrc" && add_cache(t).is_none() && t.contains(CACHE)));
+    }
+
+    #[test]
+    fn repair_adds_proofs_only_where_a_crate_needs_them() {
+        let e: Vec<(String, bool)> = ["hive/src/lib.rt", "hive/proofs/Lib.antt", "game/src/main.rs", "hello/src/main.rt"].iter().map(|p| (p.to_string(), false)).collect();
+        let bin = |label: &str| Target { label: label.into(), kind: Kind::Binary, tests: None };
+        assert_eq!(missing_proofs(&e, &[bin("//hive:hive"), bin("//game:game"), bin("//hello:hello"), bin("//hello:hello_release")]), ["hello/proofs/Lib.antt"]);
+        assert_eq!(missing_proofs(&[("src/main.rt".into(), false)], &[bin("//:app")]), ["proofs/Lib.antt"]);
+        assert!(missing_proofs(&e, &[]).is_empty());
     }
 
     #[test]

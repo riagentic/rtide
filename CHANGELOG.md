@@ -10,6 +10,8 @@
 - Optional local AI, through a server on this machine: explains a promise, drafts one from your words,
   or works on code and proofs until Rattle accepts them. It can't change a contract, and nothing is
   written unasked.
+- Repair puts proofs/Lib.antt in each crate that lacks one, not at the top of a project with several,
+  and adds the shared cache, so an old project starts in seconds instead of minutes.
 - The editor saves by itself: after a pause in typing and when the window closes. A file another
   program changed is never overwritten without asking, and text that can't be saved stays open.
 - A compile error's `file:line:col` in the output is a link to that place in the editor.

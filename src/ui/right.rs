@@ -82,7 +82,7 @@ fn ProjectPanel() -> View {
                 }}
                 if repair.get() {
                     Alert { "data-t": "toolchainProblem", tone: Tone::Warn, title: rsx! { "Made by an older version" },
-                        p { "It lacks the Rust toolchain in MODULE.bazel (Bazel can't find @rules_rust) and maybe proofs/Lib.antt. Repair adds what is missing." }
+                        p { "It lacks the Rust toolchain in MODULE.bazel (Bazel can't find @rules_rust) and maybe the shared cache and proofs/Lib.antt. Repair adds what is missing." }
                         Button { "data-t": "fixToolchain", size: Size::Sm, onclick: |_| fix_toolchain(), "Repair" }
                     }
                 }
@@ -194,20 +194,24 @@ fn add_modes(label: String) {
 }
 
 /// Brings a project from an older version up to the template: the Rust
-/// toolchain in MODULE.bazel, and proofs/Lib.antt if it has none.
+/// toolchain in MODULE.bazel, the shared cache in .bazelrc, and proofs/Lib.antt
+/// in each crate without one.
 fn fix_toolchain() {
-    let (root, module) = PROJ.with_untracked(|p| (p.root.clone(), p.module.clone()));
+    let (root, module, proofs) = PROJ.with_untracked(|p| (p.root.clone(), p.module.clone(), project::missing_proofs(&p.entries, &p.targets)));
     let rattle = sys::read_opt(&format!("{}/MODULE.bazel", project::module_root(&super::rattle_home())));
     let Some(fixed) = project::add_toolchain(&module, rattle.as_deref()) else { return };
-    let lib = format!("{root}/proofs/Lib.antt");
-    let proofs = || {
-        if sys::read_opt(&lib).is_some() {
-            return Ok(());
-        }
-        std::fs::create_dir_all(format!("{root}/proofs")).map_err(|e| e.to_string())?;
-        sys::write_text(&lib, project::PROOFS_LIB)
+    let add = |file: &String| {
+        let path = format!("{root}/{file}");
+        std::fs::create_dir_all(path.trim_end_matches("/Lib.antt")).map_err(|e| e.to_string())?;
+        sys::write_text(&path, project::PROOFS_LIB)
     };
-    match sys::write_text(&format!("{root}/MODULE.bazel"), &fixed).and_then(|()| proofs()) {
+    let rc = format!("{root}/.bazelrc");
+    let cache = || match sys::read_opt(&rc) {
+        None if std::path::Path::new(&rc).exists() => Err(format!("{rc} can't be read")),
+        old => project::add_cache(&old.unwrap_or_default()).map_or(Ok(()), |t| sys::write_text(&rc, &t)),
+    };
+    // MODULE.bazel last: it is what shows Repair, so a failure before it leaves the button.
+    match cache().and_then(|()| proofs.iter().try_for_each(add)).and_then(|()| sys::write_text(&format!("{root}/MODULE.bazel"), &fixed)) {
         Ok(()) => {
             refresh();
             toast("Repaired: it builds like a new project.", Tone::Success);
