@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.55 — 2026-12-22
+
+- Suggest a line: where wrong code got past a promise, rtide looks for simple lines that stop it, with
+  no AI. It shows only lines that Rattle proves of your code, says what each one stops and what none
+  does, and adds them to the contract with one click. Read them first: a mistake in the code would be
+  promised too.
+- `rtide attack [NAME] --suggest` prints such lines and changes nothing.
+
 ## v0.9.53 — 2026-12-22
 
 - The results of attacks are kept, from `rtide attack` and the window alike, and shown in the list of
