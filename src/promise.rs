@@ -160,6 +160,15 @@ pub fn same_promises(old: &[Promise], new: &[Promise]) -> Result<(), String> {
     }
 }
 
+/// The modules that a crate's file is, outermost first; none for its root.
+pub fn modules<'a>(path: &'a str, krate: &Crate) -> Vec<&'a str> {
+    let inside = path.strip_prefix(&krate.package).unwrap_or(path).trim_start_matches('/');
+    let inside = inside.strip_prefix("src/").unwrap_or(inside);
+    let inside = inside.rsplit_once('.').map_or(inside, |(s, _)| s);
+    let inside = inside.strip_suffix("/mod").unwrap_or(inside);
+    if matches!(inside, "main" | "lib") { vec![] } else { inside.split('/').collect() }
+}
+
 /// The project's promises, in file order. `files`: (path in the project, text)
 /// of its `.rt`, `.rs` and `.antt` files.
 pub fn promises(files: &[(String, String)], crates: &[Crate]) -> Vec<Promise> {
@@ -185,11 +194,7 @@ pub fn promises(files: &[(String, String)], crates: &[Crate]) -> Vec<Promise> {
     }
     let mut out = vec![];
     for (path, krate, r) in &code {
-        let inside = path.strip_prefix(&krate.package).unwrap_or(path).trim_start_matches('/');
-        let inside = inside.strip_prefix("src/").unwrap_or(inside);
-        let inside = inside.rsplit_once('.').map_or(inside, |(s, _)| s);
-        let inside = inside.strip_suffix("/mod").unwrap_or(inside);
-        let modules: Vec<&str> = if matches!(inside, "main" | "lib") { vec![] } else { inside.split('/').collect() };
+        let modules = modules(path, krate);
         // The crate's defaults are in its root.
         let root = code.iter().find(|(p, c, _)| c == krate && ["main.rt", "lib.rt", "main.rs", "lib.rs"].iter().any(|f| **p == join(&krate.package, &format!("src/{f}"))));
         let defaults = root.map(|(_, _, r)| r.defaults.clone()).unwrap_or_default();
@@ -233,13 +238,13 @@ struct Read {
     defaults: BTreeSet<String>,
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
 /// The text with comments, strings and characters blanked, each `char` in its
 /// place. Clauses are AnTT, whose `--` and `'` are its own: they stay.
-fn blanked(c: &[char]) -> Vec<char> {
+pub(crate) fn blanked(c: &[char]) -> Vec<char> {
     let mut m = c.to_vec();
     let mut i = 0;
     let blank = |m: &mut Vec<char>, a: usize, b: usize| {
@@ -297,7 +302,7 @@ fn blanked(c: &[char]) -> Vec<char> {
 }
 
 /// The place after the bracket that closes the one at `at`.
-fn closed(m: &[char], at: usize) -> usize {
+pub(crate) fn closed(m: &[char], at: usize) -> usize {
     let mut depth = 0i32;
     for (i, ch) in m.iter().enumerate().skip(at) {
         match ch {
@@ -314,11 +319,11 @@ fn closed(m: &[char], at: usize) -> usize {
     m.len()
 }
 
-fn word_at(m: &[char], at: usize) -> String {
+pub(crate) fn word_at(m: &[char], at: usize) -> String {
     m[at..].iter().take_while(|c| is_word(**c)).collect()
 }
 
-fn skip_space(m: &[char], mut at: usize) -> usize {
+pub(crate) fn skip_space(m: &[char], mut at: usize) -> usize {
     while m.get(at).is_some_and(|c| c.is_whitespace()) {
         at += 1;
     }
@@ -570,7 +575,7 @@ fn function(c: &[char], m: &[char], from: usize) -> Function {
 }
 
 /// The parts between commas, not those in brackets or generics.
-fn split(m: &[char], from: usize, to: usize) -> Vec<(usize, usize)> {
+pub(crate) fn split(m: &[char], from: usize, to: usize) -> Vec<(usize, usize)> {
     let (mut out, mut at, mut depth) = (vec![], from, 0i32);
     for i in from..to {
         match m[i] {

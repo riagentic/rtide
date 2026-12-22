@@ -583,7 +583,7 @@ fn Card(p: Promise) -> View {
         memo(move || BOOK.with(|b| b.locks.get(&p.id).map(|old| promise::diff(old, &p.approved_text()))).filter(|_| lock.get() == Lock::Changed))
     };
     let (yes, no, go, tried) = (p.clone(), p.clone(), p.clone(), p.clone());
-    let can_attack = !BOOK.with_untracked(|b| attack::attacks(&p, b.text(&p.path))).is_empty() && !p.is("unproved");
+    let can_attack = !p.is("unproved") && BOOK.with_untracked(|b| promise::crate_of(&p.path, &b.crates).is_some_and(|k| !attack::attacks(&p, k, &b.sources).is_empty()));
     let busy = memo(|| RUN.with(Option::is_some));
     rsx! {
         article { class: "card",

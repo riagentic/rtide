@@ -61,7 +61,7 @@ fn one(book: &Book, p: &Promise, lab: &str) -> Result<Trial, String> {
     if !check::built(book, p) {
         return Err("no `mod` brings its file into its crate: it isn't built.".into());
     }
-    if attack::attacks(p, book.text(&p.path)).is_empty() {
+    if attack::attacks(p, krate, &book.sources).is_empty() {
         return Err("no wrong code is known for this kind of function.".into());
     }
     let try_it = async |files: Vec<(String, String)>| {
@@ -98,7 +98,11 @@ fn said(p: &Promise, t: &Trial) -> (bool, String) {
         Verdict::Held => format!("✓ {} held: Rattle turned down {caught} wrong version(s).", p.id),
         _ => unknown(p, &format!("{title}. {text}")),
     };
-    (verdict == Verdict::Held, [first].into_iter().chain(t.rows.iter().filter_map(|(a, e)| row(a, e.as_ref()?))).collect::<Vec<_>>().join("\n"))
+    // Many parts may be open: one line names them all.
+    let open: Vec<&str> = t.rows.iter().filter(|(_, e)| *e == Some(Ended::Fooled)).filter_map(|(a, _)| a.part()).collect();
+    let parts = (!open.is_empty()).then(|| format!("    ? accepted, maybe harmless: a wrong value at the end in any one of: {}", open.join(", ")));
+    let rows = t.rows.iter().filter(|(a, e)| a.part().is_none() || *e != Some(Ended::Fooled)).filter_map(|(a, e)| row(a, e.as_ref()?));
+    (verdict == Verdict::Held, [first].into_iter().chain(rows).chain(parts).collect::<Vec<_>>().join("\n"))
 }
 
 /// A wrong version that wasn't turned down.
@@ -156,6 +160,9 @@ mod tests {
         );
         let (held, text) = of(vec![row("always gives 0", false, Ended::Caught(None)), small()]);
         assert!(held && text.starts_with("✓ a::f held: Rattle turned down 1") && text.contains("harmless"), "{text}");
+        let part = |p: &str, e| row(&format!("{p} wrong at the end"), true, e);
+        let (_, text) = of(vec![row("always gives 0", false, Ended::Caught(None)), part("g.a", Ended::Fooled), part("g.b", Ended::Caught(None)), part("g.c", Ended::Fooled)]);
+        assert!(text.ends_with("\n    ? accepted, maybe harmless: a wrong value at the end in any one of: g.a, g.c"), "{text}");
         let (held, text) = of(vec![row("always gives 0", false, Ended::Unclear("odd".into()))]);
         assert!(!held && text.starts_with("– a::f") && text.contains("(odd)"), "{text}");
     }

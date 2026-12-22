@@ -29,8 +29,8 @@ commit, tag or branch you trust), and shows how.
 
 attack needs no AI and works in a copy, never in the project. Rattle checks every wrong
 version, so a big project takes long. It fails if a plain fake (always 0, does nothing) is
-accepted, or if a promise couldn't be tried. A small mistake that is accepted is shown and
-fails nothing: it may be harmless. No fake accepted is a good sign, not a proof that the
+accepted, or if a promise couldn't be tried. A small mistake that is accepted (< for <=, one
+wrong part of a struct) is shown and fails nothing: it may be harmless. No fake accepted is a good sign, not a proof that the
 promises say all you mean.
 
 Exit codes: 0 good, 1 not good or not known, 2 wrong command.

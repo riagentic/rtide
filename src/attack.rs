@@ -1,6 +1,7 @@
 //! Attacks on a promise: wrong bodies for its function. One that Rattle still
 //! accepts shows what the promise lets through. No I/O: `sys` runs the checks.
-use crate::promise::{Crate, Promise};
+use crate::promise::{self, Crate, Promise};
+use crate::types::Types;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attack {
@@ -9,6 +10,16 @@ pub struct Attack {
     pub body: String,
     /// A small change of the real body, that may be harmless.
     pub small: bool,
+}
+
+/// Ends the words of an attack that makes one part wrong.
+const PART: &str = " wrong at the end";
+
+impl Attack {
+    /// The one part that it makes wrong, if it is of that kind.
+    pub fn part(&self) -> Option<&str> {
+        self.what.strip_suffix(PART).filter(|_| self.small)
+    }
 }
 
 /// How an attack ended.
@@ -43,13 +54,16 @@ pub enum Verdict {
 
 /// Small changes tried at most: each takes a check.
 const SMALL: usize = 10;
+/// Parts made wrong at most.
+const PARTS: usize = 16;
+/// A fake's words show this much of its value.
+const SHOWN: usize = 90;
 
-/// The wrong bodies for `p`, whose file has `text`.
-pub fn attacks(p: &Promise, text: &str) -> Vec<Attack> {
-    if p.body == (0, 0) {
-        return vec![];
-    }
-    let body = &text[p.body.0..p.body.1];
+/// The wrong bodies for `p`, in the crate `krate` of these files (path, text).
+pub fn attacks(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<Attack> {
+    let text = sources.iter().find(|(f, _)| *f == p.path).map_or("", |(_, t)| t);
+    let Some(body) = text.get(p.body.0..p.body.1).filter(|b| !b.is_empty()) else { return vec![] };
+    let types = Types::read(sources, krate, &p.path);
     let unit = p.result.is_empty() || p.result == "()";
     let changes = p.params.iter().any(|(_, t)| t.contains("&mut") || t.contains("mut "));
     let mut out = vec![];
@@ -57,73 +71,58 @@ pub fn attacks(p: &Promise, text: &str) -> Vec<Attack> {
         out.push(Attack { what: "does nothing".into(), body: "{}".into(), small: false });
     }
     if !unit {
-        out.extend(values(&p.result).into_iter().map(|v| Attack { what: format!("always gives {v}"), body: format!("{{ {v} }}"), small: false }));
+        out.extend(types.values(&itself(&p.result, p)).into_iter().map(|v| Attack { what: format!("always gives {}", cut(&v)), body: format!("{{ {v} }}"), small: false }));
         let same = p.params.iter().filter(|(n, t)| n != "self" && *t == p.result);
         out.extend(same.map(|(n, _)| Attack { what: format!("just gives back {n}"), body: format!("{{ {n} }}"), small: false }));
     }
+    out.extend(parts(p, body, &types));
     out.extend(mistakes(body));
     let plain = |b: &str| b.split_whitespace().collect::<String>();
     out.retain(|a| plain(&a.body) != plain(body));
     out
 }
 
-/// Simple values of a type; none for one this doesn't know.
-fn values(ty: &str) -> Vec<String> {
-    let ty = ty.trim();
-    let inside = |of: &str| ty.strip_prefix(of)?.strip_suffix('>');
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    match ty {
-        "bool" => s(&["true", "false"]),
-        "u8" => s(&["0", "255"]),
-        "u16" => s(&["0", "65535"]),
-        "u32" => s(&["0", "4294967295"]),
-        "u64" => s(&["0", "18446744073709551615"]),
-        "u128" => s(&["0", "1"]),
-        // The least of the widths it may have.
-        "usize" => s(&["0", "4294967295"]),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => s(&["0", "-1"]),
-        "f32" | "f64" => s(&["0.0"]),
-        "char" => s(&["'a'"]),
-        "String" => s(&["String::new()"]),
-        "()" => s(&["()"]),
-        _ => {
-            if let Some(t) = inside("Option<") {
-                return s(&["None"]).into_iter().chain(values(t).into_iter().take(1).map(|v| format!("Some({v})"))).collect();
-            }
-            if inside("Vec<").is_some() {
-                return s(&["Vec::new()"]);
-            }
-            if let Some((ok, err)) = inside("Result<").and_then(halves) {
-                let one = |of: &str, t: &str| values(t).into_iter().next().map(|v| format!("{of}({v})"));
-                return [one("Ok", ok), one("Err", err)].into_iter().flatten().collect();
-            }
-            if let Some((a, b)) = ty.strip_prefix('(').and_then(|t| t.strip_suffix(')')).and_then(halves) {
-                return values(a).into_iter().next().zip(values(b).into_iter().next()).map(|(a, b)| format!("({a}, {b})")).into_iter().collect();
-            }
-            vec![]
-        }
-    }
+/// A long value's start.
+fn cut(v: &str) -> String {
+    if v.chars().count() <= SHOWN { v.into() } else { v.chars().take(SHOWN).chain(['…']).collect() }
 }
 
-/// The two sides of the one comma outside brackets.
-fn halves(t: &str) -> Option<(&str, &str)> {
-    let mut depth = 0;
-    let commas: Vec<usize> = t
-        .char_indices()
-        .filter(|(_, c)| {
-            depth += match c {
-                '<' | '(' | '[' => 1,
-                '>' | ')' | ']' => -1,
-                _ => 0,
-            };
-            *c == ',' && depth == 0
-        })
-        .map(|(i, _)| i)
-        .collect();
-    match commas[..] {
-        [i] => Some((t[..i].trim(), t[i + 1..].trim())),
-        _ => None,
+/// The real body, with one part of what it gives back or changes made wrong at
+/// its end. A `return` before that keeps the real answer.
+fn parts(p: &Promise, body: &str, types: &Types) -> Vec<Attack> {
+    if always_returns(body) {
+        return vec![];
     }
+    let made = types.changes(&itself(&p.result, p), "made").into_iter().map(|c| ("let mut made", c));
+    let given = p.params.iter().filter_map(|(n, t)| Some((n, changed_type(t)?))).flat_map(|(n, t)| types.changes(&itself(t, p), n));
+    made.map(|(bind, (place, other))| (place.replacen("made", "result", 1), bind, place, other))
+        .chain(given.map(|(place, other)| (place.clone(), "let made", place, other)))
+        .take(PARTS)
+        .map(|(part, bind, place, other)| Attack { what: format!("{part}{PART}"), body: format!("{{ {bind} = {body}; {place} = {other}; made }}"), small: true })
+        .collect()
+}
+
+/// `T` of `&mut T` and `&'a mut T`.
+fn changed_type(ty: &str) -> Option<&str> {
+    let t = ty.strip_prefix('&')?;
+    let t = if t.starts_with('\'') { t.split_once(' ')?.1 } else { t };
+    t.trim_start().strip_prefix("mut ")
+}
+
+/// A type with `Self` by its name.
+fn itself(ty: &str, p: &Promise) -> String {
+    let of = p.id.rsplit("::").nth(1).unwrap_or("").trim_start_matches('<').split(' ').next().unwrap_or("");
+    ty.split_inclusive(|c: char| !c.is_alphanumeric()).map(|w| w.strip_prefix("Self").filter(|r| r.chars().count() < 2).map_or(w.to_string(), |r| format!("{of}{r}"))).collect()
+}
+
+/// Whether a body seems to end in a `return` on every way, so nothing put
+/// after it would run: its last one is followed by closing braces only.
+fn always_returns(body: &str) -> bool {
+    let code: String = promise::blanked(&body.chars().collect::<Vec<_>>()).into_iter().collect();
+    let words = |w: &str| code.split(|c: char| !promise::is_word(c)).any(|x| x == w);
+    let Some((_, after)) = code.rsplit_once("return").filter(|_| words("return")) else { return false };
+    let braces: String = after.split_once([';', '}']).map_or("", |(said, _)| &after[said.len()..]).split([' ', '\n', '\t', ';', ',']).collect();
+    braces.chars().all(|c| c == '}') && (braces.len() < 2 || ["else", "match", "loop"].into_iter().any(words))
 }
 
 /// The real body with one small mistake each, spread over it.
@@ -298,7 +297,7 @@ pub async fn attack(
     if let Ended::Unclear(why) = real {
         return Err(format!("Rattle can't check this crate as it is: {why}"));
     }
-    let mut trial = Trial { proved: Some(real == Ended::Fooled), rows: attacks(p, text).into_iter().map(|a| (a, None)).collect() };
+    let mut trial = Trial { proved: Some(real == Ended::Fooled), rows: attacks(p, krate, sources).into_iter().map(|a| (a, None)).collect() };
     shown(&trial);
     for i in 0..trial.rows.len() {
         let a = &trial.rows[i].0;
@@ -319,14 +318,15 @@ pub async fn attack(
 pub fn verdict(t: &Trial) -> (Verdict, &'static str, String) {
     let ended = |f: &dyn Fn(&Attack, &Ended) -> bool| t.rows.iter().filter(|(a, e)| e.as_ref().is_some_and(|e| f(a, e))).count();
     let fooled = ended(&|a, e| !a.small && *e == Ended::Fooled);
-    let caught = ended(&|_, e| matches!(e, Ended::Caught(_)));
+    let caught = ended(&|a, e| !a.small && matches!(e, Ended::Caught(_)));
+    let any = t.rows.iter().any(|(_, e)| matches!(e, Some(Ended::Caught(_) | Ended::Fooled)));
     let small = ended(&|a, e| a.small && *e == Ended::Fooled);
     let more = if small > 0 { format!(" {small} small mistake(s) also passed: look whether they matter.") } else { String::new() };
     match () {
         _ if t.rows.iter().any(|(_, e)| e.is_none()) => (Verdict::Attacking, "Attacking…", "Each wrong version is checked by Rattle.".into()),
         _ if fooled > 0 => (Verdict::Weak, "This promise is weak", format!("Rattle accepts {fooled} version(s) that ignore what the function is for. The promise doesn't rule them out.{more}")),
-        _ if caught == 0 && small == 0 => (Verdict::Unknown, "No attack could be tried", "It says nothing about the promise.".into()),
-        _ if caught == 0 => (Verdict::Unknown, "Not clear yet", format!("Rattle turned down no wrong version, and no plain fake could be tried.{more}")),
+        _ if !any => (Verdict::Unknown, "No attack could be tried", "It says nothing about the promise.".into()),
+        _ if caught == 0 => (Verdict::Unknown, "Not clear yet", format!("No plain fake could be tried, and small mistakes alone say little.{more}")),
         _ if t.proved == Some(false) => (Verdict::Unknown, "Not clear yet", format!("Rattle hasn't proved the real code either, so \"not accepted\" says little.{more}")),
         _ => (Verdict::Held, "No simple fake got through", format!("Rattle accepted none of the plain fakes. That is a good sign, not a proof that the promise says all you want.{more}")),
     }
@@ -360,9 +360,13 @@ mod tests {
         promises(&[("src/lib.rt".into(), text.into())], &[Crate { name: "a".into(), ..Crate::default() }]).remove(0)
     }
 
+    fn wrong(t: &str) -> Vec<Attack> {
+        attacks(&one(t), &Crate { name: "a".into(), ..Crate::default() }, &[("src/lib.rt".into(), t.into())])
+    }
+
     #[test]
     fn a_function_gets_the_wrong_bodies_its_type_allows() {
-        let bodies = |t: &str| attacks(&one(t), t).into_iter().map(|a| a.body).collect::<Vec<_>>();
+        let bodies = |t: &str| wrong(t).into_iter().map(|a| a.body).collect::<Vec<_>>();
         assert_eq!(bodies("fn f(x: u8, n: u32) -> u8 { x }"), ["{ 0 }", "{ 255 }"], "its own body is no attack");
         assert_eq!(bodies("fn f(x: u8) -> Option<u8> { g(x) }"), ["{ None }", "{ Some(0) }"]);
         assert_eq!(bodies("fn f(x: u8) -> Result<Vec<u8>, bool> { g(x) }"), ["{ Ok(Vec::new()) }", "{ Err(true) }"]);
@@ -373,14 +377,42 @@ mod tests {
     }
 
     #[test]
+    fn a_function_on_an_own_type_gets_fakes_of_it_and_one_wrong_part_each() {
+        let bodies = |t: &str| wrong(t).into_iter().map(|a| a.body).collect::<Vec<_>>();
+        let s = "struct S { a: u8, b: bool }\n";
+        assert_eq!(
+            bodies(&format!("{s}fn new() -> S {{ g() }}")),
+            ["{ S { a: 0, b: true } }", "{ S { a: 255, b: false } }", "{ let mut made = { g() }; made.a = made.a.wrapping_add(1); made }", "{ let mut made = { g() }; made.b = !made.b; made }"]
+        );
+        assert_eq!(bodies(&format!("{s}fn f(s: &mut S) {{ g(s) }}")), ["{}", "{ let made = { g(s) }; s.a = s.a.wrapping_add(1); made }", "{ let made = { g(s) }; s.b = !s.b; made }"]);
+        assert_eq!(bodies(&format!("{s}impl S {{ fn f(&mut self) -> Option<Self> {{ g(self) }} }}"))[..3], ["{ None }", "{ Some(S { a: 0, b: true }) }", "{ let made = { g(self) }; self.a = self.a.wrapping_add(1); made }"]);
+        assert_eq!(bodies(&format!("{s}impl T for S {{ fn f() -> Self {{ g() }} }}"))[0], "{ S { a: 0, b: true } }");
+        assert_eq!(bodies(&format!("{s}fn f(s: &S) {{ g(s) }}")), Vec::<String>::new(), "it can't change it");
+        let words: Vec<String> = wrong(&format!("{s}fn f(s: &mut S) -> S {{ g(s) }}")).into_iter().filter(|a| a.small).map(|a| a.what).collect();
+        assert_eq!(words, ["result.a wrong at the end", "result.b wrong at the end", "s.a wrong at the end", "s.b wrong at the end"]);
+        let many = format!("struct M {{ {} }}\nfn f(m: &mut M) {{ g(m) }}", (0..40).map(|i| format!("a{i}: u8, ")).collect::<String>());
+        assert_eq!(wrong(&many).len(), 1 + PARTS);
+    }
+
+    #[test]
+    fn nothing_is_put_after_a_body_that_always_returns() {
+        for yes in ["{ return x; }", "{ return x }", "{ if a { return x; } else { return S { a: 1 }; } }", "{ loop { return x; } }"] {
+            assert!(always_returns(yes), "{yes}");
+        }
+        for no in ["{ x }", "{ if a { return; } g(); }", "{ if a { return x; } x }", "{ for i in 0..4 { if a { b(); return; } } }", "{ returned } // return", "{ if a { return; } b() }"] {
+            assert!(!always_returns(no), "{no}");
+        }
+    }
+
+    #[test]
     fn small_mistakes_change_one_thing_each() {
         let t = "fn f(x: &mut u8) {\n    if *x < 9 { *x += 1; } // a < b\n    p(\"a < b\");\n}";
         let p = one(t);
-        let small: Vec<Attack> = attacks(&p, t).into_iter().filter(|a| a.small).collect();
+        let small: Vec<Attack> = wrong(t).into_iter().filter(|a| a.small).collect();
         assert_eq!(small.iter().map(|a| a.what.as_str()).collect::<Vec<_>>(), ["<= instead of < in: if *x < 9 { *x += 1; } // a < b", "-= instead of += in: if *x < 9 { *x += 1; } // a < b"]);
         assert_eq!(with_body(t, &p, &small[0].body), t.replacen(" < 9", " <= 9", 1));
         let many = format!("fn f(x: &mut u8) {{\n{}}}", "    *x = *x + 1;\n".repeat(35));
-        assert!(attacks(&one(&many), &many).iter().filter(|a| a.small).count() <= SMALL);
+        assert!(wrong(&many).iter().filter(|a| a.small).count() <= SMALL);
     }
 
     #[test]
@@ -456,6 +488,7 @@ mod tests {
         assert_eq!(of(true, vec![row(false, no.clone()), row(true, yes.clone())]).0, Verdict::Held);
         assert_eq!(of(false, vec![row(false, no)]), (Verdict::Unknown, "Not clear yet"));
         assert_eq!(of(true, vec![row(true, yes)]), (Verdict::Unknown, "Not clear yet"), "nothing was caught");
+        assert_eq!(of(true, vec![row(false, Some(Ended::Unclear("x".into()))), row(true, Some(Ended::Caught(None)))]), (Verdict::Unknown, "Not clear yet"), "no plain fake was tried");
         assert_eq!(of(true, vec![row(false, Some(Ended::Unclear("x".into())))]), (Verdict::Unknown, "No attack could be tried"));
         assert_eq!(of(true, vec![]).0, Verdict::Unknown);
     }
