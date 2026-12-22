@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.40 — 2026-12-22
 
 - `rtide check`: says in a terminal, with no window, whether a project keeps its approved promises,
   and exits with 1 if not, for scripts, git hooks and agents. It fails on a changed or removed
