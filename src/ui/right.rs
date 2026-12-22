@@ -159,7 +159,7 @@ fn ProjectPanel() -> View {
                 }
             } else {
                 EmptyState { "data-t": "noProject", icon: rsx! { "▣" }, title: rsx! { "No project open" },
-                    description: rsx! { "Pick one on the left, or make a new one (⌘N)." } }
+                    description: rsx! { "Pick one on the left, or make a new one (Ctrl+N)." } }
             }
         }
     }

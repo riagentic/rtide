@@ -465,7 +465,7 @@ fn About() -> View {
                     " and AnTT are Anthropic's, under Apache-2.0. Built with "
                     a { href: "https://github.com/riagentic/aio-rs", "aio-rs" } "."
                 }
-                p { class: "muted small", "Keys: ⌘/Ctrl+S save · F5 run · ⌘/Ctrl+N new project · F12, Ctrl+B or Ctrl+click go to definition · Ctrl+P go to file · Ctrl+Shift+P promises · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
+                p { class: "muted small", "Keys: Ctrl+S save · F5 run · Ctrl+N new project · F12, Ctrl+B or Ctrl+click go to definition · Ctrl+P go to file · Ctrl+Shift+P promises · Ctrl+G go to line · Ctrl+F find · Ctrl+H replace · Ctrl+Shift+F search the project · Ctrl+/ comment · Ctrl+Space complete · Ctrl+W close the file · F1 this" }
             }
         }
     }
@@ -501,7 +501,7 @@ fn StatusBar() -> View {
                 span { class: "dot" } "{state.get().1}"
             }
             span { "data-t": "jobStatus", class: "job", "{job}" }
-            span { class: "keys", "⌘S save · F5 run · ⌘N new project · F1 about" }
+            span { class: "keys", "Ctrl+S save · F5 run · Ctrl+N new project · F1 about" }
             {
                 let t = theme.get();
                 let (icon, name) = match t {

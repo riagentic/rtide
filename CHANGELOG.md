@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Key hints say Ctrl, not ⌘: rtide runs on Linux only.
+
 ## v0.2.36 — 2026-12-22
 
 - Promises (Ctrl+Shift+P): every function's contract, read out in words, with warnings where it says

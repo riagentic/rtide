@@ -51,7 +51,7 @@ Attacks and the AI work in a copy, `~/.cache/rtide/lab`, never in your project. 
 The editor saves by itself a second after you stop typing and when the window closes. If another
 program changed or removed the file, it asks before anything is overwritten.
 
-Keys: ⌘/Ctrl+S save, F5 run, ⌘/Ctrl+N new project, F12, Ctrl+B or Ctrl+click go to a
+Keys: Ctrl+S save, F5 run, Ctrl+N new project, F12, Ctrl+B or Ctrl+click go to a
 definition (found by name, not by type: several places are offered), Ctrl+P go to a file, Ctrl+Shift+P promises, Ctrl+G go to a line, Ctrl+F find, Ctrl+H replace, Ctrl+Shift+F search the project, Ctrl+/ comment, Ctrl+Space
 complete, Ctrl+W close the file, F1 about. Drag a panel's edge, or the top of the output, to resize it; the icon at the
 bottom right switches the theme (system, light, dark). New projects share one Bazel cache

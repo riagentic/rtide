@@ -421,7 +421,7 @@ fn Editor() -> View {
             FileTabs {}
             if path.with(String::is_empty) {
                 EmptyState { "data-t": "noFile", icon: rsx! { "◆" }, title: rsx! { "No file open" },
-                    description: rsx! { "Pick a file in the Files tab. ⌘S saves, F5 runs the project." } }
+                    description: rsx! { "Pick a file in the Files tab. Ctrl+S saves, F5 runs the project." } }
             } else {
                 header { class: "tabbar",
                     span { class: "file", "data-t": "fileName", "{shown}" }
