@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.36 — 2026-12-22
 
 - Promises (Ctrl+Shift+P): every function's contract, read out in words, with warnings where it says
   less than it seems to.
