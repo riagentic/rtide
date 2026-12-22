@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.8.51 — 2026-12-22
+
+- `rtide attack --since VERSION`: attacks only the functions that changed since that git version, or
+  that rest on something that did, and says why for each. The rest are skipped and counted.
+- Fixed: an approval could leave out lines of a definition behind the promise, such as `f [] = 0`,
+  and `rtide check` didn't notice if one changed. Approvals made without such lines now show as
+  changed: look at them and approve again.
+
 ## v0.7.48 — 2026-12-22
 
 - `rtide attack` and Try to fool it also judge mistakes that the project's own proofs don't fit:
