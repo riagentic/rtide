@@ -1,0 +1,162 @@
+//! `rtide attack`: whether wrong code gets past a project's promises. No
+//! window and no AI: an answer in words, for a script or an agent.
+use crate::attack::{self, Attack, Ended, Trial, Verdict};
+use crate::book::Book;
+use crate::promise::{self, Crate, Promise};
+use crate::{check, sys};
+use std::path::Path;
+
+/// Attacks the project's promises, or the one called `name`, and prints how
+/// each did: whether all held. An error: the command asks for what isn't there.
+pub fn attack(root: &Path, name: Option<&str>) -> Result<bool, String> {
+    let root = root.to_string_lossy().into_owned();
+    let ids = picked(&Book::read(root.clone()).all, name)?;
+    if ids.is_empty() {
+        println!("✗ No function here has a contract: there is no promise to attack.");
+        return Ok(false);
+    }
+    let lab = sys::lab(&sys::home());
+    // The book is the copy's own, so it fits what is attacked.
+    let stocked = sys::hold_lab(&lab).and_then(|held| sys::stock_lab(&root, &lab).map(|()| (held, Book::read(lab.clone()))));
+    let (_held, book) = match stocked {
+        Ok(s) => s,
+        Err(e) => {
+            println!("✗ {e}");
+            return Ok(false);
+        }
+    };
+    let mut held = 0;
+    for (i, id) in ids.iter().enumerate() {
+        eprintln!("Attacking {id} ({} of {})…", i + 1, ids.len());
+        let (good, text) = match book.all.iter().find(|p| p.id == *id) {
+            Some(p) => one(&book, p, &lab).map_or_else(|why| (false, unknown(p, &why)), |t| said(p, &t)),
+            None => (false, format!("– {id} is gone.")),
+        };
+        println!("{text}");
+        held += usize::from(good);
+    }
+    println!("{held} of {} held{}", ids.len(), if held == ids.len() { ": a good sign, not a proof that they say all you mean" } else { "" });
+    Ok(held == ids.len())
+}
+
+/// The names of the promises to attack. `name` may leave out its first parts.
+fn picked(all: &[Promise], name: Option<&str>) -> Result<Vec<String>, String> {
+    let ids = |of: &dyn Fn(&Promise) -> bool| all.iter().filter(|p| of(p)).map(|p| p.id.clone()).collect::<Vec<_>>();
+    let Some(name) = name else { return Ok(ids(&|p| !p.clauses.is_empty())) };
+    let exact = ids(&|p| p.id == name);
+    let found = if exact.is_empty() { ids(&|p| p.id.ends_with(&format!("::{name}"))) } else { exact };
+    match found.len() {
+        0 => Err(format!("No function {name} in this project.")),
+        1 => Ok(found),
+        _ => Err(format!("Which {name}? {}", found.join(", "))),
+    }
+}
+
+fn one(book: &Book, p: &Promise, lab: &str) -> Result<Trial, String> {
+    let krate = promise::crate_of(&p.path, &book.crates).ok_or("its file is in no crate.")?;
+    if p.is("unproved") {
+        return Err("BUILD.bazel leaves its proof out.".into());
+    }
+    // Rattle would accept anything in a file that it never reads.
+    if !check::built(book, p) {
+        return Err("no `mod` brings its file into its crate: it isn't built.".into());
+    }
+    if attack::attacks(p, book.text(&p.path)).is_empty() {
+        return Err("no wrong code is known for this kind of function.".into());
+    }
+    let try_it = async |files: Vec<(String, String)>| {
+        sys::set_lab(lab, &book.sources, &files)?;
+        rattle(krate, lab).await
+    };
+    aio::rt().block_on(attack::attack(p, krate, &book.sources, try_it, |_| {}))
+}
+
+/// What Rattle says of the copy's crate.
+async fn rattle(krate: &Crate, lab: &str) -> Result<(bool, Vec<String>), String> {
+    let (mut rx, _) = sys::spawn_job("bazel".into(), sys::lab_args(krate), lab.into(), sys::path_env(&sys::home()), None);
+    let mut lines = vec![];
+    while let Some(m) = rx.recv().await {
+        match m {
+            sys::Msg::Line(l, _) => lines.push(l),
+            sys::Msg::Done(_, ok) => return Ok((ok, lines)),
+        }
+    }
+    Err("the check was stopped.".into())
+}
+
+fn unknown(p: &Promise, why: &str) -> String {
+    format!("– {} ({}:{}) isn't known: {why}", p.id, p.path, p.line)
+}
+
+/// Whether a promise held, and that in words.
+fn said(p: &Promise, t: &Trial) -> (bool, String) {
+    let (verdict, title, text) = attack::verdict(t);
+    let count = |f: &dyn Fn(&Ended) -> bool| t.rows.iter().filter(|(_, e)| e.as_ref().is_some_and(f)).count();
+    let caught = count(&|e| matches!(e, Ended::Caught(_)));
+    let first = match verdict {
+        Verdict::Weak => format!("✗ {} ({}:{}) is weak: its promise allows wrong code.", p.id, p.path, p.line),
+        Verdict::Held => format!("✓ {} held: Rattle turned down {caught} wrong version(s).", p.id),
+        _ => unknown(p, &format!("{title}. {text}")),
+    };
+    (verdict == Verdict::Held, [first].into_iter().chain(t.rows.iter().filter_map(|(a, e)| row(a, e.as_ref()?))).collect::<Vec<_>>().join("\n"))
+}
+
+/// A wrong version that wasn't turned down.
+fn row(a: &Attack, e: &Ended) -> Option<String> {
+    let that = if a.small { "with" } else { "that" };
+    match e {
+        Ended::Caught(_) => None,
+        Ended::Fooled if a.small => Some(format!("    ? accepted, maybe harmless: a version {that} {}", a.what)),
+        Ended::Fooled => Some(format!("    ✗ accepted: a version {that} {}", a.what)),
+        Ended::Unclear(why) => Some(format!("    – not tried: a version {that} {} ({why})", a.what)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::promise::Locks;
+
+    fn book(main: &str) -> Book {
+        let files = [("BUILD.bazel", "rattle_binary(\n    name = \"a\",\n)\n"), ("src/main.rt", main), ("src/m.rt", "fn f(x: u8) -> u8 ensures { ⊤ } { x + 1 }\nfn quiet() {}")];
+        Book::of(files.map(|(p, t)| (p.to_string(), t.to_string())).to_vec(), Locks::new())
+    }
+
+    #[test]
+    fn a_name_picks_one_function_and_no_name_every_promise() {
+        let all = book("mod m;\nfn f(x: u8) -> u8 ensures { result ≡ x } { x }").all;
+        let of = |n: Option<&str>| picked(&all, n);
+        assert_eq!(of(None).unwrap().len(), 2, "quiet promises nothing");
+        assert_eq!(of(Some("a::f")).unwrap(), ["a::f"], "its whole name");
+        assert_eq!(of(Some("m::f")).unwrap(), ["a::m::f"]);
+        assert_eq!(of(Some("quiet")).unwrap(), ["a::m::quiet"]);
+        assert!(of(Some("f")).unwrap_err().contains("a::m::f"));
+        assert!(of(Some("uiet")).is_err());
+    }
+
+    #[test]
+    fn what_rattle_would_never_read_is_not_attacked() {
+        let why = |main: &str, id: &str| {
+            let b = book(main);
+            one(&b, b.all.iter().find(|p| p.id == id).unwrap(), "/nowhere").unwrap_err()
+        };
+        assert!(why("", "a::m::f").contains("isn't built"));
+        assert!(why("mod m;", "a::m::quiet").contains("no wrong code"));
+    }
+
+    #[test]
+    fn the_answer_names_each_fake_that_passed() {
+        let p = Promise { id: "a::f".into(), path: "src/main.rt".into(), line: 3, ..Promise::default() };
+        let row = |what: &str, small, e| (Attack { what: what.into(), body: String::new(), small }, Some(e));
+        let of = |rows| said(&p, &Trial { proved: Some(true), rows });
+        let small = || row("< instead of <= in: x", true, Ended::Fooled);
+        assert_eq!(
+            of(vec![row("always gives 0", false, Ended::Fooled), row("always gives 1", false, Ended::Caught(None)), small()]),
+            (false, "✗ a::f (src/main.rt:3) is weak: its promise allows wrong code.\n    ✗ accepted: a version that always gives 0\n    ? accepted, maybe harmless: a version with < instead of <= in: x".into())
+        );
+        let (held, text) = of(vec![row("always gives 0", false, Ended::Caught(None)), small()]);
+        assert!(held && text.starts_with("✓ a::f held: Rattle turned down 1") && text.contains("harmless"), "{text}");
+        let (held, text) = of(vec![row("always gives 0", false, Ended::Unclear("odd".into()))]);
+        assert!(!held && text.starts_with("– a::f") && text.contains("(odd)"), "{text}");
+    }
+}

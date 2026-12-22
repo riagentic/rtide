@@ -1,6 +1,6 @@
 //! Attacks on a promise: wrong bodies for its function. One that Rattle still
 //! accepts shows what the promise lets through. No I/O: `sys` runs the checks.
-use crate::promise::Promise;
+use crate::promise::{Crate, Promise};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attack {
@@ -20,6 +20,25 @@ pub enum Ended {
     Caught(Option<String>),
     /// The attack itself didn't compile, or something else stood in the way.
     Unclear(String),
+}
+
+/// Attacks tried on a promise, in order; `None`: still to come.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trial {
+    /// Whether Rattle proves the real code.
+    pub proved: Option<bool>,
+    pub rows: Vec<(Attack, Option<Ended>)>,
+}
+
+/// What the attacks say of a promise, no more than they show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Verdict {
+    Attacking,
+    /// Rattle accepts a plain fake.
+    Weak,
+    Unknown,
+    /// No plain fake got through, and Rattle caught something.
+    Held,
 }
 
 /// Small changes tried at most: each takes a check.
@@ -255,6 +274,64 @@ fn example(at: &str) -> String {
     words.chunks(2).filter(|c| c.len() == 2 && !c[0].contains(' ')).take(3).map(|c| format!("{} = {}", short(c[0]), value(c[1]))).collect::<Vec<_>>().join(", ")
 }
 
+/// Where a crate's proofs are, in the project.
+pub fn proofs_of(krate: &Crate) -> String {
+    if krate.package.is_empty() { "proofs/".into() } else { format!("{}/proofs/", krate.package) }
+}
+
+/// Attacks `p`. `check` gives what Rattle says of its crate with these files
+/// (path, text) changed; `shown` gets each step.
+pub async fn attack(
+    p: &Promise,
+    krate: &Crate,
+    sources: &[(String, String)],
+    mut check: impl AsyncFnMut(Vec<(String, String)>) -> Result<(bool, Vec<String>), String>,
+    mut shown: impl FnMut(&Trial),
+) -> Result<Trial, String> {
+    let text = sources.iter().find(|(f, _)| *f == p.path).map_or("", |(_, t)| t);
+    // The proof files that say something of it, without that.
+    let folder = proofs_of(krate);
+    let proofs = sources.iter().filter(|(f, _)| f.starts_with(&folder) && f.ends_with(".antt"));
+    let bare: Vec<(String, String)> = proofs.map(|(f, t)| (f, t, without_proofs(t, p))).filter(|(_, with, without)| *with != without).map(|(f, _, without)| (f.clone(), without)).collect();
+    let (ok, lines) = check(vec![]).await?;
+    let real = judge(ok, &lines, p);
+    if let Ended::Unclear(why) = real {
+        return Err(format!("Rattle can't check this crate as it is: {why}"));
+    }
+    let mut trial = Trial { proved: Some(real == Ended::Fooled), rows: attacks(p, text).into_iter().map(|a| (a, None)).collect() };
+    shown(&trial);
+    for i in 0..trial.rows.len() {
+        let a = &trial.rows[i].0;
+        let fake = vec![(p.path.clone(), with_body(text, p, &a.body))];
+        let (ok, lines) = check(fake.clone()).await?;
+        let mut end = judge(ok, &lines, p);
+        if !a.small && end != Ended::Fooled && !bare.is_empty() {
+            let (ok, lines) = check([fake, bare.clone()].concat()).await?;
+            end = either(end, judge(ok, &lines, p));
+        }
+        trial.rows[i].1 = Some(end);
+        shown(&trial);
+    }
+    Ok(trial)
+}
+
+/// The verdict of a trial, its title and its text.
+pub fn verdict(t: &Trial) -> (Verdict, &'static str, String) {
+    let ended = |f: &dyn Fn(&Attack, &Ended) -> bool| t.rows.iter().filter(|(a, e)| e.as_ref().is_some_and(|e| f(a, e))).count();
+    let fooled = ended(&|a, e| !a.small && *e == Ended::Fooled);
+    let caught = ended(&|_, e| matches!(e, Ended::Caught(_)));
+    let small = ended(&|a, e| a.small && *e == Ended::Fooled);
+    let more = if small > 0 { format!(" {small} small mistake(s) also passed: look whether they matter.") } else { String::new() };
+    match () {
+        _ if t.rows.iter().any(|(_, e)| e.is_none()) => (Verdict::Attacking, "Attacking…", "Each wrong version is checked by Rattle.".into()),
+        _ if fooled > 0 => (Verdict::Weak, "This promise is weak", format!("Rattle accepts {fooled} version(s) that ignore what the function is for. The promise doesn't rule them out.{more}")),
+        _ if caught == 0 && small == 0 => (Verdict::Unknown, "No attack could be tried", "It says nothing about the promise.".into()),
+        _ if caught == 0 => (Verdict::Unknown, "Not clear yet", format!("Rattle turned down no wrong version, and no plain fake could be tried.{more}")),
+        _ if t.proved == Some(false) => (Verdict::Unknown, "Not clear yet", format!("Rattle hasn't proved the real code either, so \"not accepted\" says little.{more}")),
+        _ => (Verdict::Held, "No simple fake got through", format!("Rattle accepted none of the plain fakes. That is a good sign, not a proof that the promise says all you want.{more}")),
+    }
+}
+
 /// How the check of a file with another body for `p` ended. `path`: that
 /// file as Rattle names it, in the crate or the project.
 pub fn judge(ok: bool, lines: &[String], p: &Promise) -> Ended {
@@ -340,6 +417,47 @@ mod tests {
         assert!(about("a::back::run", "back-run-returns") && !about("a::back::run", "run-returns"));
         assert!(about("a::Node::sum", "impl-Node-sum-size") && about("a::Job::cmp", "impl-Ord-for-Job-cmp"));
         assert!(!about("a::Node::sum", "impl-Leaf-sum") && !about("a::Node::sum", "sum-returns"));
+    }
+
+    #[test]
+    fn an_attack_checks_each_fake_with_the_proofs_and_without() {
+        let text = "fn f(x: u8) -> u8 { x + 1 }";
+        let p = one(text);
+        let krate = Crate { name: "a".into(), ..Crate::default() };
+        let sources = [("src/lib.rt", text), ("proofs/Lib.antt", "f-returns : N\nf-returns = 1\n"), ("other/proofs/Lib.antt", "f-returns = 1\n")].map(|(f, t)| (f.to_string(), t.to_string()));
+        let mut asked: Vec<Vec<String>> = vec![];
+        let mut steps = 0;
+        // Rattle takes "always 0", but only without the real code's proofs.
+        let check = async |files: Vec<(String, String)>| {
+            asked.push(files.iter().map(|(f, _)| f.clone()).collect());
+            let ok = files.is_empty() || files.len() == 2 && files[0].1.contains("{ 0 }") && files[1].1.is_empty();
+            Ok((ok, vec!["error: `f` has goals that its tactic doesn't prove".to_string(), "  --> src/lib.rt:1:1".into()]))
+        };
+        let t = aio::rt().block_on(attack(&p, &krate, &sources, check, |_| steps += 1)).unwrap();
+        let ends: Vec<(&str, Ended)> = t.rows.iter().map(|(a, e)| (a.what.as_str(), e.clone().unwrap())).collect();
+        assert_eq!(ends[..3], [("always gives 0", Ended::Fooled), ("always gives 255", Ended::Caught(None)), ("just gives back x", Ended::Caught(None))]);
+        assert_eq!((t.proved, steps, ends.len()), (Some(true), 5, 4));
+        let (alone, both) = (vec!["src/lib.rt"], vec!["src/lib.rt", "proofs/Lib.antt"]);
+        assert_eq!(asked, [vec![], alone.clone(), both.clone(), alone.clone(), both.clone(), alone.clone(), both, alone], "a small mistake keeps the proofs");
+        let broken = aio::rt().block_on(attack(&p, &krate, &sources, async |_| Ok((false, vec!["error: no such type".into()])), |_| {}));
+        assert!(broken.unwrap_err().contains("as it is: no such type"));
+    }
+
+    #[test]
+    fn a_verdict_says_no_more_than_the_attacks_showed() {
+        let row = |small, e| (Attack { what: "x".into(), body: "{}".into(), small }, e);
+        let of = |proved, rows| {
+            let (v, title, _) = verdict(&Trial { proved: Some(proved), rows });
+            (v, title)
+        };
+        let (no, yes) = (Some(Ended::Caught(None)), Some(Ended::Fooled));
+        assert_eq!(of(true, vec![row(false, None)]).0, Verdict::Attacking);
+        assert_eq!(of(true, vec![row(false, yes.clone()), row(false, no.clone())]).0, Verdict::Weak);
+        assert_eq!(of(true, vec![row(false, no.clone()), row(true, yes.clone())]).0, Verdict::Held);
+        assert_eq!(of(false, vec![row(false, no)]), (Verdict::Unknown, "Not clear yet"));
+        assert_eq!(of(true, vec![row(true, yes)]), (Verdict::Unknown, "Not clear yet"), "nothing was caught");
+        assert_eq!(of(true, vec![row(false, Some(Ended::Unclear("x".into())))]), (Verdict::Unknown, "No attack could be tried"));
+        assert_eq!(of(true, vec![]).0, Verdict::Unknown);
     }
 
     #[test]

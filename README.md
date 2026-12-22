@@ -59,6 +59,24 @@ It exits with 0 (kept), 1 (not kept, or not known) or 2 (wrong command). It trus
 Rattle checkout, Bazel and its caches, `MODULE.bazel.lock`. Without `--since` it also trusts
 `promises.lock` and the build settings.
 
+**`rtide attack`** is *Try to fool it* in a terminal, for every function with a contract, so whoever
+writes the code can find a weak promise before you read it. It needs no AI.
+
+```sh
+rtide attack                    # every promise of the project around this folder
+rtide attack NAME               # just one, as `max` or `crate::module::max`
+```
+
+```
+✗ demo::max (src/main.rt:6) is weak: its promise allows wrong code.
+    ✗ accepted: a version that always gives 255
+    ✗ accepted: a version that just gives back x
+```
+
+It exits with 0 (no plain fake got through), 1 (one did, or a promise couldn't be tried) or 2 (wrong
+command). A small mistake that is accepted, like `<=` for `<`, is shown but fails nothing: it may be
+harmless. Rattle checks every wrong version, so a big project takes long.
+
 **Local AI, if you want it**: with a local AI server (OpenAI-style API on `127.0.0.1:7844`) running, a
 model can explain a promise, draft one from your words, or change a function's body and `proofs/`
 until Rattle proves it. rtide throws away an answer that touches a contract, shows you the rest as a
@@ -114,7 +132,8 @@ ax build rtide    # an installable app for this OS
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
-their traps and approvals; `attack.rs`; `receipt.rs`; `check.rs` and `since.rs`: `rtide check`; `ai.rs`: the local AI; `highlight.rs`;
+their traps and approvals; `attack.rs`; `receipt.rs`; `check.rs` and `since.rs`: `rtide check`;
+`fool.rs`: `rtide attack`; `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 
 ## License

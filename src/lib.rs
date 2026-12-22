@@ -12,6 +12,7 @@ pub mod book;
 pub mod check;
 pub mod doctor;
 pub mod edit;
+pub mod fool;
 pub mod highlight;
 pub mod layout;
 pub mod project;

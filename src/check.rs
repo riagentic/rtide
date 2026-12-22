@@ -1,7 +1,8 @@
-//! `rtide check`: whether a project still keeps the promises a person
-//! approved. No window and no AI: an answer in words and an exit code, for a
+//! rtide's commands, and `rtide check`: whether a project still keeps the
+//! promises a person approved. No window and no AI: an answer in words and an exit code, for a
 //! script, a git hook or an agent to stop on.
 use crate::book::Book;
+use crate::fool;
 use crate::promise::{self, Crate, LOCK_FILE, Lock, Promise};
 use crate::since::{self, Since};
 use crate::sys;
@@ -15,6 +16,9 @@ rtide: a desktop IDE and promise desk for Rattle
   rtide check [FOLDER] [--since VERSION] [--assume NAME]...
                                      checks the project in FOLDER (or around this folder)
                                      against the promises approved in its promises.lock
+  rtide attack [NAME]                gives the functions of the project around this folder,
+                                     or just NAME, wrong code: what Rattle still accepts
+                                     shows a weak promise
 
 check fails if an approved promise was changed or removed, if Rattle can't prove the
 code, or if the build assumes something without proof (`axioms`). --assume allows one
@@ -23,7 +27,13 @@ such assumption, by the name it has in BUILD.bazel.
 --since also fails if an approval or a build setting differs from that git version (a
 commit, tag or branch you trust), and shows how.
 
-Exit codes: 0 kept, 1 not kept or not known, 2 wrong command.
+attack needs no AI and works in a copy, never in the project. Rattle checks every wrong
+version, so a big project takes long. It fails if a plain fake (always 0, does nothing) is
+accepted, or if a promise couldn't be tried. A small mistake that is accepted is shown and
+fails nothing: it may be harmless. No fake accepted is a good sign, not a proof that the
+promises say all you mean.
+
+Exit codes: 0 good, 1 not good or not known, 2 wrong command.
 ";
 
 /// What the command line asks for.
@@ -31,6 +41,7 @@ Exit codes: 0 kept, 1 not kept or not known, 2 wrong command.
 pub enum Ask {
     Help,
     Check { folder: String, since: Option<String>, assume: Vec<String> },
+    Attack { name: Option<String> },
 }
 
 /// The command in the arguments; `None`: the window's.
@@ -38,6 +49,15 @@ pub fn parse(args: &[String]) -> Option<Result<Ask, String>> {
     let (first, rest) = args.split_first()?;
     if matches!(first.as_str(), "--help" | "-h" | "help") {
         return Some(Ok(Ask::Help));
+    }
+    if first == "attack" {
+        return Some(match rest {
+            [] => Ok(Ask::Attack { name: None }),
+            [a] if matches!(a.as_str(), "--help" | "-h") => Ok(Ask::Help),
+            [a] if !a.starts_with('-') => Ok(Ask::Attack { name: Some(a.clone()) }),
+            [a] => Err(format!("attack has no option {a}.")),
+            _ => Err("One function at a time.".into()),
+        });
     }
     (first == "check").then(|| {
         let (mut folder, mut since, mut assume, mut rest) = (None, None, vec![], rest.iter());
@@ -74,6 +94,13 @@ pub fn command(args: &[String]) -> Option<i32> {
                     1
                 }
             },
+            Err(e) => usage(&e),
+        },
+        Ok(Ask::Attack { name }) => match project_at(".").and_then(|root| fool::attack(&root, name.as_deref())) {
+            Ok(held) => {
+                println!("{}", if held { "ok" } else { "failed" });
+                i32::from(!held)
+            }
             Err(e) => usage(&e),
         },
         Err(e) => usage(&e),
@@ -179,7 +206,7 @@ fn broken(book: &Book) -> Vec<String> {
 }
 
 /// Whether each file above a promise's own names the next with `mod`.
-fn built(book: &Book, p: &Promise) -> bool {
+pub fn built(book: &Book, p: &Promise) -> bool {
     let package = promise::crate_of(&p.path, &book.crates).map_or("", |c| &c.package);
     let inside = p.path.strip_prefix(package).unwrap_or(&p.path).trim_start_matches('/').trim_start_matches("src/");
     let inside = inside.rsplit_once('.').map_or(inside, |(s, _)| s);
@@ -305,7 +332,9 @@ mod tests {
         assert_eq!(asked("--help"), Some(Ok(Ask::Help)));
         assert_eq!(asked("check"), Some(Ok(Ask::Check { folder: ".".into(), since: None, assume: vec![] })));
         assert_eq!(asked("check p --assume a::ffi --since v1 --assume b"), Some(Ok(Ask::Check { folder: "p".into(), since: Some("v1".into()), assume: vec!["a::ffi".into(), "b".into()] })));
-        for bad in ["check --asume x", "check --assume", "check a b", "check --since", "check --since a --since b"] {
+        assert_eq!(asked("attack"), Some(Ok(Ask::Attack { name: None })));
+        assert_eq!(asked("attack a::f"), Some(Ok(Ask::Attack { name: Some("a::f".into()) })));
+        for bad in ["attack a b", "attack --all", "check --asume x", "check --assume", "check a b", "check --since", "check --since a --since b"] {
             assert!(asked(bad).unwrap().is_err(), "{bad}");
         }
     }

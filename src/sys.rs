@@ -293,6 +293,29 @@ pub fn stock_lab(root: &str, lab: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The lab for this process alone, until the file is dropped.
+pub fn hold_lab(lab: &str) -> Result<std::fs::File, String> {
+    let path = format!("{lab}.lock");
+    std::fs::create_dir_all(Path::new(lab).parent().unwrap_or(Path::new("/"))).map_err(|e| format!("{lab}: {e}"))?;
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{path}: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err("Another rtide is checking something in the working copy: wait until it ends, or stop it.".into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{path}: {e}")),
+    }
+}
+
+/// Makes the lab's files those of the project, but for `changes`.
+pub fn set_lab(lab: &str, sources: &[(String, String)], changes: &[(String, String)]) -> Result<(), String> {
+    for (path, text) in sources {
+        let want = changes.iter().find(|(p, _)| p == path).map_or(text, |(_, t)| t);
+        if read_opt(&format!("{lab}/{path}")).as_ref() != Some(want) {
+            put_lab(lab, path, want)?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes a file of the lab, by its path in the project.
 pub fn put_lab(lab: &str, path: &str, text: &str) -> Result<(), String> {
     let full = Path::new(lab).join(path);
@@ -607,6 +630,25 @@ mod tests {
         std::fs::write(other.join("mine.txt"), "keep").unwrap();
         assert!(stock_lab(&r, &other.to_string_lossy()).is_err());
         assert!(other.join("mine.txt").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_lab_is_one_process_own_and_each_attack_undoes_the_last() {
+        let d = scratch("hold");
+        let lab = d.join("x/lab").to_string_lossy().into_owned();
+        let held = hold_lab(&lab).unwrap();
+        assert!(hold_lab(&lab).unwrap_err().contains("Another rtide"));
+        drop(held);
+        assert!(hold_lab(&lab).is_ok());
+        let of = |a: &str, b: &str| [("a.rt", a), ("p/b.antt", b)].map(|(p, t)| (p.to_string(), t.to_string()));
+        let now = || ["a.rt", "p/b.antt"].map(|p| read_opt(&format!("{lab}/{p}")).unwrap());
+        set_lab(&lab, &of("a", "b"), &of("fake", "")).unwrap();
+        assert_eq!(now(), ["fake", ""]);
+        set_lab(&lab, &of("a", "b"), &of("fake", "")[..1]).unwrap();
+        assert_eq!(now(), ["fake", "b"]);
+        set_lab(&lab, &of("a", "b"), &[]).unwrap();
+        assert_eq!(now(), ["a", "b"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

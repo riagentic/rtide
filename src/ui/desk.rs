@@ -4,7 +4,7 @@
 //! when the person says so.
 use super::center::go_to;
 use super::{JOB, refresh, save};
-use crate::attack::{self, Attack, Ended};
+use crate::attack::{self, Attack, Ended, Trial, Verdict, proofs_of};
 use crate::book::Book;
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
@@ -15,15 +15,6 @@ use aio::kit::{Alert, Button, EmptyState, Size, Tone, Variant, toast, use_interv
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-/// Attacks tried on a promise, in order; `None`: still to come.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Trial {
-    about: String,
-    /// Whether Rattle proves the real code.
-    proved: Option<bool>,
-    rows: Vec<(Attack, Option<Ended>)>,
-}
 
 /// Changes the AI worked out in the lab, for the person to take or leave.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +40,8 @@ static RECEIPT: Global<bool> = Global::new(|| false);
 static BUILT: Global<Option<Built>> = Global::new(|| None);
 /// The sources the running build was given, and their project.
 static BUILDING: Global<(String, u64)> = Global::new(|| (String::new(), 0));
-static TRIALS: Global<BTreeMap<String, Trial>> = Global::new(BTreeMap::new);
+/// The attacks: (what about, how they went).
+static TRIALS: Global<BTreeMap<String, (String, Trial)>> = Global::new(BTreeMap::new);
 /// The AI's explanations: (what about, its words).
 static TOLD: Global<BTreeMap<String, (String, String)>> = Global::new(BTreeMap::new);
 static PROPOSED: Global<Option<Proposal>> = Global::new(|| None);
@@ -162,6 +154,8 @@ fn in_lab<F: Future<Output = Result<(), String>> + 'static>(p: &Promise, what: &
     note(&id, what.to_string());
     spawn_forever(async move {
         let run = async {
+            // To the end of the work: another rtide's checks would mix with these.
+            let _held = sys::hold_lab(&sys::lab(&sys::home()))?;
             let r = root.clone();
             // As it is on disk now: the editor may just have saved.
             let book = aio::rt().spawn_blocking(move || stock(&r).map(|()| Book::read(r))).await.map_err(|e| e.to_string())??;
@@ -212,48 +206,22 @@ fn rattles(lines: &[String]) -> String {
     lines[from..].join("\n")
 }
 
-/// Where a crate's proofs are, in the project.
-fn proofs_of(krate: &Crate) -> String {
-    if krate.package.is_empty() { "proofs/".into() } else { format!("{}/proofs/", krate.package) }
-}
-
 fn attack_it(p: Promise) {
     in_lab(&p.clone(), "Checking the real code first…", move |book, krate| async move {
         let p = book.all.iter().find(|x| x.id == p.id).cloned().unwrap_or(p);
-        let text = book.text(&p.path).to_string();
-        let all = attack::attacks(&p, &text);
-        let n = all.len();
-        // The proof files that say something of it: as they are, and without that.
-        let folder = proofs_of(&krate);
-        let proofs = book.sources.iter().filter(|(f, _)| f.starts_with(&folder) && f.ends_with(".antt"));
-        let bare: Vec<(String, String, String)> = proofs.map(|(f, t)| (f.clone(), t.clone(), attack::without_proofs(t, &p))).filter(|(_, with, without)| with != without).collect();
-        let mut trial = Trial { about: book.about(&p), proved: None, rows: all.into_iter().map(|a| (a, None)).collect() };
-        let shown = |t: &Trial| TRIALS.update(|all| _ = all.insert(p.id.clone(), t.clone()));
-        let (ok, lines) = check(&krate).await?;
-        if let Ended::Unclear(why) = attack::judge(ok, &lines, &p) {
-            return Err(format!("Rattle can't check this crate as it is: {why}"));
-        }
-        trial.proved = Some(attack::judge(ok, &lines, &p) == Ended::Fooled);
-        shown(&trial);
-        for i in 0..n {
-            note(&p.id, format!("Attack {} of {n}", i + 1));
-            put(&p.path, &attack::with_body(&text, &p, &trial.rows[i].0.body)).await?;
-            let (ok, lines) = check(&krate).await?;
-            let mut end = attack::judge(ok, &lines, &p);
-            if !trial.rows[i].0.small && end != Ended::Fooled && !bare.is_empty() {
-                for (path, _, without) in &bare {
-                    put(path, without).await?;
-                }
-                let (ok, lines) = check(&krate).await?;
-                end = attack::either(end, attack::judge(ok, &lines, &p));
-                for (path, with, _) in &bare {
-                    put(path, with).await?;
-                }
+        let about = book.about(&p);
+        let try_it = async |files: Vec<(String, String)>| {
+            let sources = book.sources.clone();
+            aio::rt().spawn_blocking(move || sys::set_lab(&sys::lab(&sys::home()), &sources, &files)).await.map_err(|e| e.to_string())??;
+            check(&krate).await
+        };
+        let shown = |t: &Trial| {
+            TRIALS.update(|all| _ = all.insert(p.id.clone(), (about.clone(), t.clone())));
+            if let Some(i) = t.rows.iter().position(|(_, e)| e.is_none()) {
+                note(&p.id, format!("Attack {} of {}", i + 1, t.rows.len()));
             }
-            trial.rows[i].1 = Some(end);
-            shown(&trial);
-        }
-        Ok(())
+        };
+        attack::attack(&p, &krate, &book.sources, try_it, shown).await.map(|_| ())
     });
 }
 
@@ -704,14 +672,14 @@ fn Diff(lines: Vec<(char, String)>) -> View {
 fn Attacks(p: Promise) -> View {
     let trial = memo(move || {
         let about = BOOK.with(|b| b.about(&p));
-        TRIALS.with(|t| t.get(&p.id).filter(|t| t.about == about).cloned())
+        TRIALS.with(|t| t.get(&p.id).filter(|t| t.0 == about).map(|t| t.1.clone()))
     });
-    let said = memo(move || trial.get().map(|t| verdict(&t)));
+    let said = memo(move || trial.get().map(|t| attack::verdict(&t)));
     rsx! {
         if let Some(t) = trial.get() {
             section { class: "attacks", "data-t": "attacks",
-                if let Some((tone, title, text)) = said.get() {
-                    Alert { "data-t": "attackVerdict", tone, title: rsx! { "{title}" }, "{text}" }
+                if let Some((v, title, text)) = said.get() {
+                    Alert { "data-t": "attackVerdict", tone: match v { Verdict::Weak => Tone::Warn, Verdict::Held => Tone::Success, _ => Tone::Info }, title: rsx! { "{title}" }, "{text}" }
                 }
                 ul {
                     for (i, (a, e)) in t.rows.iter().cloned().enumerate() {
@@ -740,22 +708,6 @@ fn AttackRow(a: Attack, e: Option<Ended>) -> View {
             "{that}" code { "{a.what}" }
             span { class: "muted", " {end}" }
         }
-    }
-}
-
-/// What the attacks say of the promise, no more than they show.
-fn verdict(t: &Trial) -> (Tone, &'static str, String) {
-    let ended = |f: &dyn Fn(&Attack, &Ended) -> bool| t.rows.iter().filter(|(a, e)| e.as_ref().is_some_and(|e| f(a, e))).count();
-    let fooled = ended(&|a, e| !a.small && *e == Ended::Fooled);
-    let caught = ended(&|_, e| matches!(e, Ended::Caught(_)));
-    let small = ended(&|a, e| a.small && *e == Ended::Fooled);
-    let more = if small > 0 { format!(" {small} small mistake(s) also passed: look whether they matter.") } else { String::new() };
-    match () {
-        _ if t.rows.iter().any(|(_, e)| e.is_none()) => (Tone::Info, "Attacking…", "Each wrong version is checked by Rattle.".into()),
-        _ if fooled > 0 => (Tone::Warn, "This promise is weak", format!("Rattle accepts {fooled} version(s) that ignore what the function is for. The promise doesn't rule them out.{more}")),
-        _ if caught == 0 && small == 0 => (Tone::Info, "No attack could be tried", "The reasons are below. It says nothing about the promise.".into()),
-        _ if t.proved == Some(false) => (Tone::Info, "Not clear yet", format!("Rattle hasn't proved the real code either, so \"not accepted\" says little.{more}")),
-        _ => (Tone::Success, "No simple fake got through", format!("Rattle accepted none of the plain fakes. That is a good sign, not a proof that the promise says all you want.{more}")),
     }
 }
 
@@ -946,17 +898,6 @@ mod tests {
         assert!(no("=== BODY\nensures { ⊤ } { y }\n").contains("contract"));
         assert!(no("I give up").contains("changes nothing"));
         std::fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
-    fn a_verdict_says_no_more_than_the_attacks_showed() {
-        let row = |small, e| (Attack { what: "x".into(), body: "{}".into(), small }, e);
-        let of = |proved, rows| verdict(&Trial { about: String::new(), proved: Some(proved), rows }).1;
-        assert_eq!(of(true, vec![row(false, None)]), "Attacking…");
-        assert_eq!(of(true, vec![row(false, Some(Ended::Fooled)), row(false, Some(Ended::Caught(None)))]), "This promise is weak");
-        assert_eq!(of(true, vec![row(false, Some(Ended::Caught(None))), row(true, Some(Ended::Fooled))]), "No simple fake got through");
-        assert_eq!(of(false, vec![row(false, Some(Ended::Caught(None)))]), "Not clear yet");
-        assert_eq!(of(true, vec![row(false, Some(Ended::Unclear("x".into())))]), "No attack could be tried");
     }
 
     #[test]
