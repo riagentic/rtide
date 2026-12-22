@@ -3,6 +3,7 @@
 //! script, a git hook or an agent to stop on.
 use crate::book::Book;
 use crate::promise::{self, Crate, LOCK_FILE, Lock, Promise};
+use crate::since::{self, Since};
 use crate::sys;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,13 +12,16 @@ pub const HELP: &str = "\
 rtide: a desktop IDE and promise desk for Rattle
 
   rtide                              opens the window
-  rtide check [FOLDER] [--assume NAME]...
+  rtide check [FOLDER] [--since VERSION] [--assume NAME]...
                                      checks the project in FOLDER (or around this folder)
                                      against the promises approved in its promises.lock
 
 check fails if an approved promise was changed or removed, if Rattle can't prove the
 code, or if the build assumes something without proof (`axioms`). --assume allows one
 such assumption, by the name it has in BUILD.bazel.
+
+--since also fails if an approval or a build setting differs from that git version (a
+commit, tag or branch you trust), and shows how.
 
 Exit codes: 0 kept, 1 not kept or not known, 2 wrong command.
 ";
@@ -26,7 +30,7 @@ Exit codes: 0 kept, 1 not kept or not known, 2 wrong command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Help,
-    Check { folder: String, assume: Vec<String> },
+    Check { folder: String, since: Option<String>, assume: Vec<String> },
 }
 
 /// The command in the arguments; `None`: the window's.
@@ -36,17 +40,19 @@ pub fn parse(args: &[String]) -> Option<Result<Ask, String>> {
         return Some(Ok(Ask::Help));
     }
     (first == "check").then(|| {
-        let (mut folder, mut assume, mut rest) = (None, vec![], rest.iter());
+        let (mut folder, mut since, mut assume, mut rest) = (None, None, vec![], rest.iter());
         while let Some(a) = rest.next() {
             match a.as_str() {
                 "--help" | "-h" => return Ok(Ask::Help),
                 "--assume" => assume.push(rest.next().ok_or("--assume needs a name.")?.clone()),
+                "--since" if since.is_none() => since = Some(rest.next().ok_or("--since needs a git version.")?.clone()),
+                "--since" => return Err("One --since at a time.".into()),
                 a if a.starts_with('-') => return Err(format!("check has no option {a}.")),
                 a if folder.is_none() => folder = Some(a.to_string()),
                 a => return Err(format!("One folder at a time: what is {a}?")),
             }
         }
-        Ok(Ask::Check { folder: folder.unwrap_or_else(|| ".".into()), assume })
+        Ok(Ask::Check { folder: folder.unwrap_or_else(|| ".".into()), since, assume })
     })
 }
 
@@ -57,8 +63,8 @@ pub fn command(args: &[String]) -> Option<i32> {
             print!("{HELP}");
             0
         }
-        Ok(Ask::Check { folder, assume }) => match project_at(&folder) {
-            Ok(root) => match check(&root, &assume) {
+        Ok(Ask::Check { folder, since, assume }) => match project_at(&folder).and_then(|root| Ok((since.map(|v| Since::at(&root, &v)).transpose()?, root))) {
+            Ok((since, root)) => match check(&root, since.as_ref(), &assume) {
                 Ok(kept) => {
                     println!("{kept}");
                     0
@@ -86,21 +92,26 @@ fn project_at(folder: &str) -> Result<PathBuf, String> {
 }
 
 /// What is kept, or everything that is wrong.
-fn check(root: &Path, assume: &[String]) -> Result<String, Vec<String>> {
+fn check(root: &Path, since: Option<&Since>, assume: &[String]) -> Result<String, Vec<String>> {
     let one = |e: String| vec![e];
     let read = || Book::read(root.to_string_lossy().into_owned());
+    let changed = |loaded: &[String]| since.map_or(vec![], |s| s.changed(root, loaded));
     let book = read();
-    // The cheap questions first: no build can help a promise that is gone.
-    none(broken(&book))?;
+    // The cheap questions first: no build can help a promise that is gone, and
+    // Bazel runs only by settings that are trusted.
+    none([changed(&[]), broken(&book)].concat())?;
     let labels: Vec<String> = approved(&book).filter_map(|p| promise::crate_of(&p.path, &book.crates)).map(label).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let rules = rules(&bazel(root, &query_args(), true).map_err(one)?, &book.root);
-    none(loose(&book, &rules, assume))?;
+    let rules = rules(&bazel(root, &query("build", "kind(rule, //...:all)"), true).map_err(one)?, &book.root);
+    let loaded = if since.is_some() { loaded(&bazel(root, &query("label", "buildfiles(//...)"), true).map_err(one)?) } else { vec![] };
+    none([changed(&loaded), loose(&book, &rules, assume)].concat())?;
     eprintln!("Asking Rattle to prove the code…");
     bazel(root, &build_args(&labels), false).map_err(one)?;
-    if read().digest != book.digest {
+    if read().digest != book.digest || !changed(&loaded).is_empty() {
         return Err(one("✗ The code changed while it was checked: check again.".into()));
     }
-    Ok(kept(&book))
+    let same = since.map(|s| format!("· approvals and build settings are those of {}\n", s.name));
+    let rattle = since.and_then(|_| since::rattle(root)).map(|r| format!("· Rattle itself is not compared: {r}\n"));
+    Ok([same, rattle, Some(kept(&book))].into_iter().flatten().collect())
 }
 
 fn none(wrong: Vec<String>) -> Result<(), Vec<String>> {
@@ -115,10 +126,16 @@ fn label(c: &Crate) -> String {
     format!("//{}:{}", c.package, c.name)
 }
 
-/// Every rule of the project as Bazel worked it out: macros and variables in
-/// a BUILD file can't hide what they say.
-fn query_args() -> Vec<String> {
-    ["query", "--color=no", "--curses=no", "--noshow_progress", "--output=build", "kind(rule, //...:all)"].map(String::from).to_vec()
+/// Asks for the project as Bazel worked it out: macros and variables in a
+/// BUILD file can't hide what they say.
+fn query(output: &str, what: &str) -> Vec<String> {
+    ["query", "--color=no", "--curses=no", "--noshow_progress", &format!("--output={output}"), what].map(String::from).to_vec()
+}
+
+/// The project's own build code in the labels of what its BUILD files load.
+fn loaded(labels: &str) -> Vec<String> {
+    let own = labels.lines().filter_map(|l| l.strip_prefix("//"));
+    own.filter(|l| l.ends_with(".bzl") || l.ends_with(".scl")).map(|l| l.replacen(':', "/", 1).trim_start_matches('/').to_string()).collect()
 }
 
 /// The approved crates by name: `//...` leaves out those tagged `manual`. The
@@ -232,6 +249,8 @@ fn loose(book: &Book, rules: &[Rule], assume: &[String]) -> Vec<String> {
         let roots = ["main.rt", "lib.rt", "main.rs", "lib.rs"].map(|f| format!("//{}:src/{f}", c.package));
         if of.is_empty() {
             out.push(format!("✗ Bazel has no {label}."));
+        } else if of.iter().all(|r| r.root.is_empty()) {
+            out.push(format!("✗ {label} isn't built by Rattle."));
         } else if of.iter().any(|r| r.unproved) != c.unproved || of.iter().flat_map(|r| &r.left_out).ne(&c.left_out) {
             out.push(format!("✗ {label} leaves out proofs in a way its approved promises don't say."));
         } else if of.iter().any(|r| !r.root.is_empty() && !roots.contains(&r.root)) {
@@ -284,9 +303,9 @@ mod tests {
         assert_eq!(asked(""), None);
         assert_eq!(asked("--hidden"), None, "the window's own flags stay its own");
         assert_eq!(asked("--help"), Some(Ok(Ask::Help)));
-        assert_eq!(asked("check"), Some(Ok(Ask::Check { folder: ".".into(), assume: vec![] })));
-        assert_eq!(asked("check p --assume a::ffi --assume b"), Some(Ok(Ask::Check { folder: "p".into(), assume: vec!["a::ffi".into(), "b".into()] })));
-        for bad in ["check --asume x", "check --assume", "check a b"] {
+        assert_eq!(asked("check"), Some(Ok(Ask::Check { folder: ".".into(), since: None, assume: vec![] })));
+        assert_eq!(asked("check p --assume a::ffi --since v1 --assume b"), Some(Ok(Ask::Check { folder: "p".into(), since: Some("v1".into()), assume: vec!["a::ffi".into(), "b".into()] })));
+        for bad in ["check --asume x", "check --assume", "check a b", "check --since", "check --since a --since b"] {
             assert!(asked(bad).unwrap().is_err(), "{bad}");
         }
     }
@@ -321,6 +340,8 @@ mod tests {
         assert!(wrong("  axioms = [\"Prim.Axiom.lem\"],\n", &[]).contains("--assume 'Prim.Axiom.lem'"));
         assert_eq!(wrong("  axioms = [\"Prim.Axiom.lem\"],\n", &["Prim.Axiom.lem".into()]), "");
         assert!(loose(&book, &[], &[])[0].contains("has no //:a"));
+        assert!(loose(&book, &rules("# /p/BUILD.bazel:1:1\ngenrule(\n  name = \"a\",\n)\n", "/p"), &[])[0].contains("isn't built by Rattle"));
+        assert_eq!(loaded("//:BUILD.bazel\n//:a.bzl\n//low:x/b.bzl\n@@rattle+//bazel:rules.bzl\n"), ["a.bzl", "low/x/b.bzl"]);
         assert!(loose(&book, &rules("# /p/BUILD.bazel:1:1\n_binary(\n  name = \"a\",\n  root = \"//:src/x.rt\",\n)\n", "/p"), &[])[0].contains("another file"));
     }
 

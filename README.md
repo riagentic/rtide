@@ -43,13 +43,21 @@ can't prove the code, or if the build would prove less than it seems to.
 
 ```sh
 rtide check                     # the project around this folder; or: rtide check FOLDER
+rtide check --since VERSION     # approvals and build settings must also be those of a git version
 rtide check --assume NAME       # accepts one of BUILD.bazel's `axioms`, else each one fails
 ```
 
-Before each push: an executable `.git/hooks/pre-push` with the lines `#!/bin/sh` and `exec rtide check`.
+Whoever writes the code can also edit `promises.lock` or the build settings. **`--since`** takes a
+version you trust (a commit, tag or branch) and fails if an approval, `.bazelrc`, `MODULE.bazel`, a
+`.bzl` file or anything else that steers the build differs from it, and shows how. If you accept the
+change, commit it and give that commit from then on. A branch can be moved; a commit's number can't.
 
-It exits with 0 (kept), 1 (not kept, or not known) or 2 (wrong command). It trusts `promises.lock`,
-`.bazelrc` and your Rattle checkout: look at any change to those yourself.
+Before each push: an executable `.git/hooks/pre-push` with the lines `#!/bin/sh` and
+`exec rtide check --since origin/main`.
+
+It exits with 0 (kept), 1 (not kept, or not known) or 2 (wrong command). It trusts this machine: your
+Rattle checkout, Bazel and its caches, `MODULE.bazel.lock`. Without `--since` it also trusts
+`promises.lock` and the build settings.
 
 **Local AI, if you want it**: with a local AI server (OpenAI-style API on `127.0.0.1:7844`) running, a
 model can explain a promise, draft one from your words, or change a function's body and `proofs/`
@@ -106,7 +114,7 @@ ax build rtide    # an installable app for this OS
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
-their traps and approvals; `attack.rs`; `receipt.rs`; `check.rs`: `rtide check`; `ai.rs`: the local AI; `highlight.rs`;
+their traps and approvals; `attack.rs`; `receipt.rs`; `check.rs` and `since.rs`: `rtide check`; `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 
 ## License
