@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.48 — 2026-12-22
+
+- `rtide attack` and Try to fool it also judge mistakes that the project's own proofs don't fit:
+  Rattle runs the wrong code on small examples, then proves that the promise alone forbids what it
+  gave. These used to count as not tried.
+- Mistakes that still can't be judged share one line for each reason, and say what stood in the way.
+- A small mistake shows the line as it is with the mistake, so two in one line can be told apart.
+
 ## v0.6.46 — 2026-12-22
 
 - `rtide attack` and Try to fool it make values of the project's own `struct` and `enum` types, so
