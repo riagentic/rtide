@@ -147,6 +147,76 @@ pub fn with_body(text: &str, p: &Promise, body: &str) -> String {
     format!("{}{body}{}", &text[..p.body.0], &text[p.body.1..])
 }
 
+/// A proof file without what it says of `p`: answers and loop facts fit the
+/// real body's steps, so with a fake's they only stop Rattle from reading it.
+pub fn without_proofs(antt: &str, p: &Promise) -> String {
+    // A declaration goes on over indented lines and closing brackets.
+    let mut parts: Vec<String> = vec![];
+    for line in antt.split_inclusive('\n') {
+        match parts.last_mut() {
+            Some(last) if line.trim().is_empty() || line.starts_with([' ', '\t', '}', ']', ')']) => last.push_str(line),
+            _ => parts.push(line.into()),
+        }
+    }
+    let mut out: Vec<String> = vec![];
+    let mut gone = false;
+    for part in parts.into_iter().rev() {
+        let first = part.split_whitespace().find(|w| !matches!(*w, "pub" | "abbrev" | "unfoldable")).unwrap_or("");
+        match first {
+            "from" => out.push(without_names(&part, p)),
+            // It stands above the definition that it is for.
+            "unfolding" if gone => {}
+            _ if first.starts_with("--") => out.push(part),
+            _ => {
+                gone = is_about(first, p);
+                if !gone {
+                    out.push(part);
+                }
+            }
+        }
+    }
+    out.into_iter().rev().collect()
+}
+
+/// An import of generated goals without those of `p`; nothing if no other is left.
+fn without_names(import: &str, p: &Promise) -> String {
+    let Some((from, names)) = import.split_once(" use").filter(|(from, _)| {
+        from.split_whitespace().any(|w| [".crate.needs", ".crate.given", ".crate.goals"].iter().any(|m| w.ends_with(m)))
+    }) else {
+        return import.into();
+    };
+    let all: Vec<&str> = names.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+    let kept: Vec<&str> = all.iter().copied().filter(|n| !is_about(n.split_whitespace().next().unwrap_or(""), p)).collect();
+    match kept.len() {
+        n if n == all.len() => import.into(),
+        0 => String::new(),
+        _ => format!("{from} use {}\n", kept.join(", ")),
+    }
+}
+
+/// Whether a proof's name is about `p`: `module-name-GOAL`, or for a method
+/// `module-impl-Trait-for-Type-name-GOAL`.
+fn is_about(proof: &str, p: &Promise) -> bool {
+    let mut around: Vec<&str> = p.id.split("::").skip(1).collect();
+    around.pop();
+    let of = around.pop_if(|t| t.starts_with(char::is_uppercase));
+    let names: Vec<&str> = proof.split('-').collect();
+    let Some(rest) = names.strip_prefix(&around[..]) else { return false };
+    match of {
+        None => rest.first() == Some(&p.name.as_str()),
+        Some(of) => rest.first() == Some(&"impl") && rest.iter().position(|n| *n == of).is_some_and(|i| rest[i + 1..].contains(&p.name.as_str())),
+    }
+}
+
+/// How a fake ended, tried with the real code's proofs and then without them:
+/// accepted either way is accepted, and a real answer beats none.
+pub fn either(with: Ended, without: Ended) -> Ended {
+    match (&with, &without) {
+        (_, Ended::Fooled) | (Ended::Unclear(_), Ended::Caught(_)) => without,
+        _ => with,
+    }
+}
+
 /// One error of a check: what it says, and its place in the project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fault {
@@ -248,5 +318,36 @@ mod tests {
         assert_eq!(judge(false, &lines("error: expected `u8`, found `Option<_>`\n  --> src/lib.rt:3:27"), &p), Ended::Unclear("expected `u8`, found `Option<_>`".into()));
         assert_eq!(judge(false, &lines("ERROR: no such target"), &p), Ended::Unclear("no such target".into()));
         assert!(matches!(judge(false, &[], &p), Ended::Unclear(_)));
+    }
+
+    #[test]
+    fn a_fake_is_tried_without_the_real_codes_proofs() {
+        let p = one("fn hit(x: u8) -> u8 { x }");
+        let antt = "from RattleGenerated.Prelude use ThisTarget\nmod proofs where\n\nfrom Rattle.a.crate.needs use count-loop-goal, hit-returns-goal\nfrom Rattle.a.crate.given {l} use\n    hit-given\nfrom Rattle.a.specs use hit\n\n-- A lemma.\nhits : N\nhits = 1\n\nabbrev pub hit : hit-given\nhit = record {\n  loop-i = 1;\n}\n\npub hit-returns : hit-returns-goal\nunfolding hits\nhit-returns known =\n  hits\n\npub count-loop : count-loop-goal\ncount-loop _ = hits\n";
+        assert_eq!(
+            without_proofs(antt, &p),
+            "from RattleGenerated.Prelude use ThisTarget\nmod proofs where\n\nfrom Rattle.a.crate.needs use count-loop-goal\nfrom Rattle.a.specs use hit\n\n-- A lemma.\nhits : N\nhits = 1\n\npub count-loop : count-loop-goal\ncount-loop _ = hits\n"
+        );
+        let other = "from Rattle.a.crate.needs use\n    b-goal,\n    c-goal\nb = 1";
+        assert_eq!(without_proofs(other, &p), other, "nothing of it: not a byte changes");
+    }
+
+    #[test]
+    fn a_proof_is_known_by_its_functions_name() {
+        let about = |id: &str, proof: &str| is_about(proof, &Promise { id: id.into(), name: id.rsplit("::").next().unwrap().into(), ..one("fn f() {}") });
+        assert!(about("a::hit", "hit") && about("a::hit", "hit-loop-i-preserved"));
+        assert!(!about("a::hit", "hit_all-returns") && !about("a::hit", "back-hit-returns") && !about("a::hit", "impl-T-hit"));
+        assert!(about("a::back::run", "back-run-returns") && !about("a::back::run", "run-returns"));
+        assert!(about("a::Node::sum", "impl-Node-sum-size") && about("a::Job::cmp", "impl-Ord-for-Job-cmp"));
+        assert!(!about("a::Node::sum", "impl-Leaf-sum") && !about("a::Node::sum", "sum-returns"));
+    }
+
+    #[test]
+    fn a_fake_accepted_either_way_is_accepted() {
+        let (no, odd) = (Ended::Caught(None), Ended::Unclear("x".into()));
+        assert_eq!(either(odd.clone(), no.clone()), no);
+        assert_eq!(either(no.clone(), Ended::Fooled), Ended::Fooled);
+        assert_eq!(either(no.clone(), odd.clone()), no);
+        assert_eq!(either(odd.clone(), Ended::Unclear("y".into())), odd);
     }
 }

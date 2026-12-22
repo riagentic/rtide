@@ -5,6 +5,7 @@
 - Promises (Ctrl+Shift+P): every function's contract, read out in words, with warnings where it says
   less than it seems to.
 - Try to fool it: Rattle checks wrong versions of a function; one it accepts shows a weak promise.
+  A plain fake is also tried without the real code's proofs, so functions with loops get an answer.
 - Approve a promise: `promises.lock` keeps it, and any later change to its meaning shows as a diff.
 - Receipt: what is proved, assumed, left out and not approved; saves as `RECEIPT.md`.
 - Optional local AI, through a server on this machine: explains a promise, drafts one from your words,

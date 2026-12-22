@@ -250,12 +250,21 @@ fn rattles(lines: &[String]) -> String {
     lines[from..].join("\n")
 }
 
+/// Where a crate's proofs are, in the project.
+fn proofs_of(krate: &Crate) -> String {
+    if krate.package.is_empty() { "proofs/".into() } else { format!("{}/proofs/", krate.package) }
+}
+
 fn attack_it(p: Promise) {
     in_lab(&p.clone(), "Checking the real code first…", move |book, krate| async move {
         let p = book.all.iter().find(|x| x.id == p.id).cloned().unwrap_or(p);
         let text = book.text(&p.path).to_string();
         let all = attack::attacks(&p, &text);
         let n = all.len();
+        // The proof files that say something of it: as they are, and without that.
+        let folder = proofs_of(&krate);
+        let proofs = book.sources.iter().filter(|(f, _)| f.starts_with(&folder) && f.ends_with(".antt"));
+        let bare: Vec<(String, String, String)> = proofs.map(|(f, t)| (f.clone(), t.clone(), attack::without_proofs(t, &p))).filter(|(_, with, without)| with != without).collect();
         let mut trial = Trial { about: book.about(&p), proved: None, rows: all.into_iter().map(|a| (a, None)).collect() };
         let shown = |t: &Trial| TRIALS.update(|all| _ = all.insert(p.id.clone(), t.clone()));
         let (ok, lines) = check(&krate).await?;
@@ -268,7 +277,18 @@ fn attack_it(p: Promise) {
             note(&p.id, format!("Attack {} of {n}", i + 1));
             put(&p.path, &attack::with_body(&text, &p, &trial.rows[i].0.body)).await?;
             let (ok, lines) = check(&krate).await?;
-            trial.rows[i].1 = Some(attack::judge(ok, &lines, &p));
+            let mut end = attack::judge(ok, &lines, &p);
+            if !trial.rows[i].0.small && end != Ended::Fooled && !bare.is_empty() {
+                for (path, _, without) in &bare {
+                    put(path, without).await?;
+                }
+                let (ok, lines) = check(&krate).await?;
+                end = attack::either(end, attack::judge(ok, &lines, &p));
+                for (path, with, _) in &bare {
+                    put(path, with).await?;
+                }
+            }
+            trial.rows[i].1 = Some(end);
             shown(&trial);
         }
         Ok(())
@@ -406,7 +426,7 @@ fn write_it(p: Promise) {
         }
         // Goals open elsewhere stay as they are; no new ones may come.
         let before: Vec<String> = attack::faults(&lines).into_iter().map(|f| f.what).collect();
-        let folder = if krate.package.is_empty() { "proofs/".to_string() } else { format!("{}/proofs/", krate.package) };
+        let folder = proofs_of(&krate);
         let proofs: Vec<(String, String)> = book.sources.iter().filter(|(f, _)| f.starts_with(&folder)).map(|(f, t)| (f[folder.len() - "proofs/".len()..].to_string(), t.clone())).collect();
         let mut talk = ai::write(&p, book.text(&p.path), &proofs, &rattles(&lines), &skill());
         for n in 1..=ai::TRIES {
