@@ -1,5 +1,6 @@
 //! Attacks on a promise: wrong bodies for its function. One that Rattle still
 //! accepts shows what the promise lets through. No I/O: `sys` runs the checks.
+use crate::example::{self, Bench};
 use crate::promise::{self, Crate, Promise};
 use crate::types::Types;
 
@@ -83,7 +84,7 @@ pub fn attacks(p: &Promise, krate: &Crate, sources: &[(String, String)]) -> Vec<
 }
 
 /// A long value's start.
-fn cut(v: &str) -> String {
+pub fn cut(v: &str) -> String {
     if v.chars().count() <= SHOWN { v.into() } else { v.chars().take(SHOWN).chain(['…']).collect() }
 }
 
@@ -103,14 +104,14 @@ fn parts(p: &Promise, body: &str, types: &Types) -> Vec<Attack> {
 }
 
 /// `T` of `&mut T` and `&'a mut T`.
-fn changed_type(ty: &str) -> Option<&str> {
+pub fn changed_type(ty: &str) -> Option<&str> {
     let t = ty.strip_prefix('&')?;
     let t = if t.starts_with('\'') { t.split_once(' ')?.1 } else { t };
     t.trim_start().strip_prefix("mut ")
 }
 
 /// A type with `Self` by its name.
-fn itself(ty: &str, p: &Promise) -> String {
+pub fn itself(ty: &str, p: &Promise) -> String {
     let of = p.id.rsplit("::").nth(1).unwrap_or("").trim_start_matches('<').split(' ').next().unwrap_or("");
     ty.split_inclusive(|c: char| !c.is_alphanumeric()).map(|w| w.strip_prefix("Self").filter(|r| r.chars().count() < 2).map_or(w.to_string(), |r| format!("{of}{r}"))).collect()
 }
@@ -152,7 +153,8 @@ fn mistakes(body: &str) -> Vec<Attack> {
             let line = body[..i].rfind('\n').map_or(0, |n| n + 1);
             let end = body[i + from.len()..].find('\n').map_or(body.len(), |n| i + from.len() + n);
             Attack {
-                what: format!("{} instead of {} in: {}", to.trim(), from.trim(), body[line..end].trim().trim_start_matches('{').trim()),
+                // The line as it is with the mistake: two in one line differ.
+                what: format!("{} instead of {}, as in: {}", to.trim(), from.trim(), format!("{}{to}{}", &body[line..i], &body[i + from.len()..end]).trim().trim_start_matches('{').trim()),
                 body: format!("{}{to}{}", &body[..i], &body[i + from.len()..]),
                 small: true,
             }
@@ -279,12 +281,13 @@ pub fn proofs_of(krate: &Crate) -> String {
 }
 
 /// Attacks `p`. `check` gives what Rattle says of its crate with these files
-/// (path, text) changed; `shown` gets each step.
+/// (path, text) changed, of all its functions or of those whose name starts so;
+/// `shown` gets each step. What no proof can judge is judged on examples.
 pub async fn attack(
     p: &Promise,
     krate: &Crate,
     sources: &[(String, String)],
-    mut check: impl AsyncFnMut(Vec<(String, String)>) -> Result<(bool, Vec<String>), String>,
+    mut check: impl AsyncFnMut(Vec<(String, String)>, Option<String>) -> Result<(bool, Vec<String>), String>,
     mut shown: impl FnMut(&Trial),
 ) -> Result<Trial, String> {
     let text = sources.iter().find(|(f, _)| *f == p.path).map_or("", |(_, t)| t);
@@ -292,21 +295,26 @@ pub async fn attack(
     let folder = proofs_of(krate);
     let proofs = sources.iter().filter(|(f, _)| f.starts_with(&folder) && f.ends_with(".antt"));
     let bare: Vec<(String, String)> = proofs.map(|(f, t)| (f, t, without_proofs(t, p))).filter(|(_, with, without)| *with != without).map(|(f, _, without)| (f.clone(), without)).collect();
-    let (ok, lines) = check(vec![]).await?;
+    let (ok, lines) = check(vec![], None).await?;
     let real = judge(ok, &lines, p);
     if let Ended::Unclear(why) = real {
         return Err(format!("Rattle can't check this crate as it is: {why}"));
     }
     let mut trial = Trial { proved: Some(real == Ended::Fooled), rows: attacks(p, krate, sources).into_iter().map(|a| (a, None)).collect() };
     shown(&trial);
+    // The promise alone rules nothing out where the real code isn't proved.
+    let bench = Bench::new(p, krate, sources).filter(|_| trial.proved == Some(true));
     for i in 0..trial.rows.len() {
         let a = &trial.rows[i].0;
         let fake = vec![(p.path.clone(), with_body(text, p, &a.body))];
-        let (ok, lines) = check(fake.clone()).await?;
+        let (ok, lines) = check(fake.clone(), None).await?;
         let mut end = judge(ok, &lines, p);
         if !a.small && end != Ended::Fooled && !bare.is_empty() {
-            let (ok, lines) = check([fake, bare.clone()].concat()).await?;
+            let (ok, lines) = check([fake, bare.clone()].concat(), None).await?;
             end = either(end, judge(ok, &lines, p));
+        }
+        if let (Ended::Unclear(why), Some(bench)) = (&end, &bench) {
+            end = example::judge(bench, &trial.rows[i].0.body, why.clone(), &mut check).await?;
         }
         trial.rows[i].1 = Some(end);
         shown(&trial);
@@ -409,7 +417,7 @@ mod tests {
         let t = "fn f(x: &mut u8) {\n    if *x < 9 { *x += 1; } // a < b\n    p(\"a < b\");\n}";
         let p = one(t);
         let small: Vec<Attack> = wrong(t).into_iter().filter(|a| a.small).collect();
-        assert_eq!(small.iter().map(|a| a.what.as_str()).collect::<Vec<_>>(), ["<= instead of < in: if *x < 9 { *x += 1; } // a < b", "-= instead of += in: if *x < 9 { *x += 1; } // a < b"]);
+        assert_eq!(small.iter().map(|a| a.what.as_str()).collect::<Vec<_>>(), ["<= instead of <, as in: if *x <= 9 { *x += 1; } // a < b", "-= instead of +=, as in: if *x < 9 { *x -= 1; } // a < b"]);
         assert_eq!(with_body(t, &p, &small[0].body), t.replacen(" < 9", " <= 9", 1));
         let many = format!("fn f(x: &mut u8) {{\n{}}}", "    *x = *x + 1;\n".repeat(35));
         assert!(wrong(&many).iter().filter(|a| a.small).count() <= SMALL);
@@ -460,7 +468,7 @@ mod tests {
         let mut asked: Vec<Vec<String>> = vec![];
         let mut steps = 0;
         // Rattle takes "always 0", but only without the real code's proofs.
-        let check = async |files: Vec<(String, String)>| {
+        let check = async |files: Vec<(String, String)>, _: Option<String>| {
             asked.push(files.iter().map(|(f, _)| f.clone()).collect());
             let ok = files.is_empty() || files.len() == 2 && files[0].1.contains("{ 0 }") && files[1].1.is_empty();
             Ok((ok, vec!["error: `f` has goals that its tactic doesn't prove".to_string(), "  --> src/lib.rt:1:1".into()]))
@@ -471,7 +479,7 @@ mod tests {
         assert_eq!((t.proved, steps, ends.len()), (Some(true), 5, 4));
         let (alone, both) = (vec!["src/lib.rt"], vec!["src/lib.rt", "proofs/Lib.antt"]);
         assert_eq!(asked, [vec![], alone.clone(), both.clone(), alone.clone(), both.clone(), alone.clone(), both, alone], "a small mistake keeps the proofs");
-        let broken = aio::rt().block_on(attack(&p, &krate, &sources, async |_| Ok((false, vec!["error: no such type".into()])), |_| {}));
+        let broken = aio::rt().block_on(attack(&p, &krate, &sources, async |_, _| Ok((false, vec!["error: no such type".into()])), |_| {}));
         assert!(broken.unwrap_err().contains("as it is: no such type"));
     }
 

@@ -182,12 +182,12 @@ async fn put(path: &str, text: &str) -> Result<(), String> {
 }
 
 /// Checks the lab's crate: whether all of it is proved, and what Rattle says.
-async fn check(krate: &Crate) -> Result<(bool, Vec<String>), String> {
+async fn check(krate: &Crate, only: Option<&str>) -> Result<(bool, Vec<String>), String> {
     if STOP.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
     let home = sys::home();
-    let (mut rx, abort) = sys::spawn_job("bazel".into(), sys::lab_args(krate), sys::lab(&home), sys::path_env(&home), None);
+    let (mut rx, abort) = sys::spawn_job("bazel".into(), sys::lab_args(krate, only), sys::lab(&home), sys::path_env(&home), None);
     CHECKING.update(|c| *c = Some(abort));
     let (mut lines, mut ok) = (vec![], None);
     while let Some(m) = rx.recv().await {
@@ -210,10 +210,10 @@ fn attack_it(p: Promise) {
     in_lab(&p.clone(), "Checking the real code first…", move |book, krate| async move {
         let p = book.all.iter().find(|x| x.id == p.id).cloned().unwrap_or(p);
         let about = book.about(&p);
-        let try_it = async |files: Vec<(String, String)>| {
+        let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
             let sources = book.sources.clone();
             aio::rt().spawn_blocking(move || sys::set_lab(&sys::lab(&sys::home()), &sources, &files)).await.map_err(|e| e.to_string())??;
-            check(&krate).await
+            check(&krate, only.as_deref()).await
         };
         let shown = |t: &Trial| {
             TRIALS.update(|all| _ = all.insert(p.id.clone(), (about.clone(), t.clone())));
@@ -289,7 +289,7 @@ fn draft_it(p: Promise, wish: String) {
             }
             note(&p.id, "Rattle reads the draft…".into());
             put(&p.path, &next).await?;
-            let (ok, lines) = check(&krate).await?;
+            let (ok, lines) = check(&krate, None).await?;
             let new = after.iter().find(|x| x.id == p.id).unwrap_or(&p);
             let said = match attack::judge(ok, &lines, new) {
                 Ended::Unclear(_) => {
@@ -350,7 +350,7 @@ fn answered(book: &Book, krate: &Crate, p: &Promise, answer: &str) -> Result<Vec
 fn write_it(p: Promise) {
     PROPOSED.set(None);
     in_lab(&p.clone(), "Checking the code as it is…", move |book, krate| async move {
-        let (ok, lines) = check(&krate).await?;
+        let (ok, lines) = check(&krate, None).await?;
         if attack::judge(ok, &lines, &p) == Ended::Fooled {
             return Err("Rattle proves already that the code keeps this promise.".into());
         }
@@ -376,7 +376,7 @@ fn write_it(p: Promise) {
             for (path, _, new) in &files {
                 put(path, new).await?;
             }
-            let (ok, lines) = check(&krate).await?;
+            let (ok, lines) = check(&krate, None).await?;
             let new = attack::faults(&lines).into_iter().any(|f| !before.contains(&f.what));
             if attack::judge(ok, &lines, &p) == Ended::Fooled && !new {
                 let code = if files.iter().any(|(f, ..)| *f == p.path) { "It changes the code: read that part." } else { "The code stays as it is: only proofs change." };

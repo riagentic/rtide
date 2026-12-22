@@ -77,7 +77,9 @@ rtide attack NAME               # just one, as `max` or `crate::module::max`
 
 It exits with 0 (no plain fake got through), 1 (one did, or a promise couldn't be tried) or 2 (wrong
 command). A small mistake that is accepted, like `<=` for `<` or one wrong part of a `struct`, is
-shown but fails nothing: it may be harmless. A type with generics or parts private to another module
+shown but fails nothing: it may be harmless. Where your own proofs don't fit a wrong version, Rattle
+runs it on small examples and says whether the promise alone forbids what it gives; if that doesn't
+settle it, it is listed as not known. A type with generics or parts private to another module
 can't be made: if no plain fake can be tried, the promise counts as not known. Rattle checks every
 wrong version (at most 16 parts and 10 other small mistakes per function), so a big project takes
 long.
@@ -137,8 +139,9 @@ ax build rtide    # an installable app for this OS
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
-their traps and approvals; `attack.rs`; `types.rs`: values of the project's own types, for the
-attacks; `receipt.rs`; `check.rs` and `since.rs`: `rtide check`; `fool.rs`: `rtide attack`;
+their traps and approvals; `attack.rs`; `example.rs`: wrong code tried on small examples;
+`types.rs`: values of the project's own types, for both; `receipt.rs`; `check.rs` and `since.rs`:
+`rtide check`; `fool.rs`: `rtide attack`;
 `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 

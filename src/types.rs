@@ -1,6 +1,7 @@
 //! The project's own `struct` and `enum` types, read from their text: simple
 //! values of them, and one part of them changed, for the attacks.
 use crate::promise::{self, Crate};
+use std::collections::BTreeMap;
 
 /// What a `struct` or a variant holds: (name, type) of each part, and a
 /// tuple's are named `0`, `1`…
@@ -24,6 +25,41 @@ struct Type {
 
 /// Values of an `enum` at most: each takes a check.
 const VARIANTS: usize = 4;
+
+/// Parts of a value looked at, at most, and items of an array.
+const LEAVES: usize = 64;
+
+/// Picks examples: always the same ones, so an answer doesn't change by itself.
+pub struct Dice<'a> {
+    state: u64,
+    /// The code's own numbers and constants, near which its cases change.
+    known: &'a BTreeMap<String, u128>,
+}
+
+impl<'a> Dice<'a> {
+    pub fn new(known: &'a BTreeMap<String, u128>) -> Self {
+        Dice { state: 1, known }
+    }
+
+    /// One of `0..n`.
+    fn roll(&mut self, n: usize) -> usize {
+        self.state = self.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.state >> 33) as usize % n.max(1)
+    }
+
+    /// A number up to `max`: mostly a small one, or one near the code's own.
+    fn number(&mut self, max: u128) -> u128 {
+        let known: Vec<u128> = self.known.values().copied().filter(|n| *n <= max).collect();
+        match self.roll(20) {
+            0 => max,
+            1..=9 if !known.is_empty() => {
+                let n = known[self.roll(known.len())];
+                [n.saturating_sub(1), n, n.saturating_add(1).min(max)][self.roll(3)]
+            }
+            _ => (self.roll(24) as u128).min(max),
+        }
+    }
+}
 
 /// A crate's types, seen from one of its files.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,6 +147,94 @@ impl Types {
         two
     }
 
+    /// An example of a type, in code; none for one that this can't make, or
+    /// that can't be made while compiling. A slice's is an array.
+    pub fn sample(&self, ty: &str, dice: &mut Dice) -> Option<String> {
+        self.sample_in(ty, &self.home, &[], dice)
+    }
+
+    fn sample_in(&self, ty: &str, file: &str, around: &[&str], dice: &mut Dice) -> Option<String> {
+        let ty = ty.trim();
+        if ty == "bool" {
+            return Some((dice.roll(2) == 0).to_string());
+        }
+        if let Some(max) = most(ty) {
+            let n = dice.number(max);
+            return Some(if ty.starts_with('i') && dice.roll(2) == 0 { format!("-{n}") } else { n.to_string() });
+        }
+        if let Some(t) = ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
+            let some = self.sample_in(t, file, around, dice)?;
+            return Some(if dice.roll(3) == 0 { "None".into() } else { format!("Some({some})") });
+        }
+        if let Some((a, b)) = pair(ty) {
+            return Some(format!("({}, {})", self.sample_in(a, file, around, dice)?, self.sample_in(b, file, around, dice)?));
+        }
+        let slice = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')).filter(|t| !t.contains(';')).map(|t| (t, dice.roll(6)));
+        let items = array(ty).and_then(|(t, n)| Some((t, crate::example::sum(n, dice.known)? as usize)));
+        if let Some((t, n)) = slice.or(items) {
+            // Often all alike, as a full or an empty one is a case of its own.
+            let one = self.sample_in(t, file, around, dice).filter(|_| n <= LEAVES)?;
+            let alike = dice.roll(3) == 0;
+            let all: Option<Vec<String>> = (0..n).map(|_| if alike { Some(one.clone()) } else { self.sample_in(t, file, around, dice) }).collect();
+            return Some(format!("[{}]", all?.join(", ")));
+        }
+        let t = self.find(ty, file).filter(|t| !around.contains(&t.name.as_str()) && !t.shapes.is_empty())?;
+        let around = [around, &[t.name.as_str()]].concat();
+        let shape = &t.shapes[dice.roll(t.shapes.len())];
+        let parts: Option<Vec<String>> = shape.parts.iter().map(|(_, ty)| self.sample_in(ty, &t.file, &around, dice)).collect();
+        Some(written(&self.path(t, ty, file), shape, &parts?))
+    }
+
+    /// The plain numbers and truths that a value at `place` is made of: (code
+    /// that reads one, its type). What it can't read is left out.
+    pub fn leaves(&self, ty: &str, place: &str, known: &BTreeMap<String, u128>) -> Vec<(String, String)> {
+        let mut out = self.leaves_in(ty, &self.home, place, &[], known);
+        out.truncate(LEAVES);
+        out
+    }
+
+    fn leaves_in(&self, ty: &str, file: &str, place: &str, around: &[&str], known: &BTreeMap<String, u128>) -> Vec<(String, String)> {
+        let ty = ty.trim();
+        if ty == "bool" || most(ty).is_some() {
+            return vec![(place.into(), ty.into())];
+        }
+        let inner = |t: &str, file: &str, place: &str, around: &[&str]| self.leaves_in(t, file, place, around, known);
+        // A part that only one variant has reads as 0 in the others.
+        let held = |pattern: String, leaves: Vec<(String, String)>| {
+            leaves.into_iter().map(move |(code, ty)| (format!("match {place} {{ {pattern} => {code}, _ => {} }}", if ty == "bool" { "false" } else { "0" }), ty)).collect::<Vec<_>>()
+        };
+        let part = format!("p{}", around.len() + place.matches("match").count());
+        if let Some(t) = ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
+            let is = (format!("match {place} {{ Some(_) => true, None => false }}"), "bool".to_string());
+            return [is].into_iter().chain(held(format!("Some({part})"), inner(t, file, &part, around))).collect();
+        }
+        if let Some((a, b)) = pair(ty) {
+            return [inner(a, file, &format!("{place}.0"), around), inner(b, file, &format!("{place}.1"), around)].concat();
+        }
+        if let Some((t, n)) = array(ty) {
+            let n = crate::example::sum(n, known).filter(|n| *n <= LEAVES as u128).unwrap_or(0);
+            return (0..n).flat_map(|i| inner(t, file, &format!("{place}[{i}]"), around)).collect();
+        }
+        let Some(t) = self.find(ty, file).filter(|t| !around.contains(&t.name.as_str())) else { return vec![] };
+        let around = [around, &[t.name.as_str()]].concat();
+        if !t.of_enum {
+            return t.shapes.iter().flat_map(|s| &s.parts).flat_map(|(n, ty)| inner(ty, &t.file, &format!("{place}.{n}"), &around)).collect();
+        }
+        if t.shapes.len() < 2 {
+            return vec![];
+        }
+        let path = self.path(t, ty, file);
+        let any = |s: &Shape| written(&path, s, &vec!["_".to_string(); s.parts.len()]);
+        let which = t.shapes.iter().enumerate().map(|(i, s)| format!("{} => {i}", any(s))).collect::<Vec<_>>().join(", ");
+        let parts = t.shapes.iter().flat_map(|s| {
+            s.parts.iter().enumerate().flat_map(|(i, (_, ty))| {
+                let names: Vec<String> = (0..s.parts.len()).map(|j| if i == j { part.clone() } else { "_".into() }).collect();
+                held(written(&path, s, &names), inner(ty, &t.file, &part, &around))
+            }).collect::<Vec<_>>()
+        });
+        [(format!("match {place} {{ {which} }}"), "u8".to_string())].into_iter().chain(parts).collect()
+    }
+
     /// How the home file names `t`, that `file` calls `ty`.
     fn path(&self, t: &Type, ty: &str, file: &str) -> String {
         match () {
@@ -154,6 +278,23 @@ impl Types {
         let around = [around, &[t.name.as_str()]].concat();
         t.shapes.iter().flat_map(|s| &s.parts).find_map(|(n, ty)| self.change(ty, &t.file, format!("{place}.{n}"), &around))
     }
+}
+
+/// The most that a number's type holds.
+fn most(ty: &str) -> Option<u128> {
+    Some(match ty {
+        "u8" => u8::MAX as u128,
+        "u16" => u16::MAX as u128,
+        "u32" | "usize" => u32::MAX as u128,
+        "u64" => u64::MAX as u128,
+        "u128" => u128::MAX,
+        "i8" => i8::MAX as u128,
+        "i16" => i16::MAX as u128,
+        "i32" | "isize" => i32::MAX as u128,
+        "i64" => i64::MAX as u128,
+        "i128" => i128::MAX as u128,
+        _ => return None,
+    })
 }
 
 /// `path::Variant { a: 0 }`, `Pair(0, 1)`, `Unit`.

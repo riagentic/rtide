@@ -64,16 +64,16 @@ fn one(book: &Book, p: &Promise, lab: &str) -> Result<Trial, String> {
     if attack::attacks(p, krate, &book.sources).is_empty() {
         return Err("no wrong code is known for this kind of function.".into());
     }
-    let try_it = async |files: Vec<(String, String)>| {
+    let try_it = async |files: Vec<(String, String)>, only: Option<String>| {
         sys::set_lab(lab, &book.sources, &files)?;
-        rattle(krate, lab).await
+        rattle(krate, only.as_deref(), lab).await
     };
     aio::rt().block_on(attack::attack(p, krate, &book.sources, try_it, |_| {}))
 }
 
 /// What Rattle says of the copy's crate.
-async fn rattle(krate: &Crate, lab: &str) -> Result<(bool, Vec<String>), String> {
-    let (mut rx, _) = sys::spawn_job("bazel".into(), sys::lab_args(krate), lab.into(), sys::path_env(&sys::home()), None);
+async fn rattle(krate: &Crate, only: Option<&str>, lab: &str) -> Result<(bool, Vec<String>), String> {
+    let (mut rx, _) = sys::spawn_job("bazel".into(), sys::lab_args(krate, only), lab.into(), sys::path_env(&sys::home()), None);
     let mut lines = vec![];
     while let Some(m) = rx.recv().await {
         match m {
@@ -101,18 +101,32 @@ fn said(p: &Promise, t: &Trial) -> (bool, String) {
     // Many parts may be open: one line names them all.
     let open: Vec<&str> = t.rows.iter().filter(|(_, e)| *e == Some(Ended::Fooled)).filter_map(|(a, _)| a.part()).collect();
     let parts = (!open.is_empty()).then(|| format!("    ? accepted, maybe harmless: a wrong value at the end in any one of: {}", open.join(", ")));
+    // And one those that no check could judge, for each reason.
+    let mut unclear: Vec<(&str, Vec<String>)> = vec![];
+    for (a, e) in &t.rows {
+        if let Some(Ended::Unclear(why)) = e {
+            match unclear.iter_mut().find(|(w, _)| w == why) {
+                Some((_, all)) => all.push(version(a)),
+                None => unclear.push((why, vec![version(a)])),
+            }
+        }
+    }
+    let unclear = unclear.into_iter().map(|(why, all)| format!("    – not known ({}): a version {}", attack::cut(why), all.join("; ")));
     let rows = t.rows.iter().filter(|(a, e)| a.part().is_none() || *e != Some(Ended::Fooled)).filter_map(|(a, e)| row(a, e.as_ref()?));
-    (verdict == Verdict::Held, [first].into_iter().chain(rows).chain(parts).collect::<Vec<_>>().join("\n"))
+    (verdict == Verdict::Held, [first].into_iter().chain(rows).chain(parts).chain(unclear).collect::<Vec<_>>().join("\n"))
 }
 
-/// A wrong version that wasn't turned down.
+/// `that always gives 0`, `with < instead of <=, as in: …`.
+fn version(a: &Attack) -> String {
+    format!("{} {}", if a.small { "with" } else { "that" }, a.what)
+}
+
+/// A wrong version that Rattle accepts.
 fn row(a: &Attack, e: &Ended) -> Option<String> {
-    let that = if a.small { "with" } else { "that" };
     match e {
-        Ended::Caught(_) => None,
-        Ended::Fooled if a.small => Some(format!("    ? accepted, maybe harmless: a version {that} {}", a.what)),
-        Ended::Fooled => Some(format!("    ✗ accepted: a version {that} {}", a.what)),
-        Ended::Unclear(why) => Some(format!("    – not tried: a version {that} {} ({why})", a.what)),
+        Ended::Fooled if a.small => Some(format!("    ? accepted, maybe harmless: a version {}", version(a))),
+        Ended::Fooled => Some(format!("    ✗ accepted: a version {}", version(a))),
+        _ => None,
     }
 }
 
@@ -165,5 +179,8 @@ mod tests {
         assert!(text.ends_with("\n    ? accepted, maybe harmless: a wrong value at the end in any one of: g.a, g.c"), "{text}");
         let (held, text) = of(vec![row("always gives 0", false, Ended::Unclear("odd".into()))]);
         assert!(!held && text.starts_with("– a::f") && text.contains("(odd)"), "{text}");
+        let odd = |what: &str, why: &str| row(what, true, Ended::Unclear(why.into()));
+        let (_, text) = of(vec![row("always gives 0", false, Ended::Caught(None)), odd("a", "x"), odd("b", "y"), odd("c", "x")]);
+        assert!(text.ends_with("\n    – not known (x): a version with a; with c\n    – not known (y): a version with b"), "{text}");
     }
 }

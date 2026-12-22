@@ -323,10 +323,12 @@ pub fn put_lab(lab: &str, path: &str, text: &str) -> Result<(), String> {
     write_text(&full.to_string_lossy(), text)
 }
 
-/// Bazel's arguments to check a crate's proofs in the lab. Its server there
-/// leaves by itself soon after the last check.
-pub fn lab_args(krate: &crate::promise::Crate) -> Vec<String> {
-    ["--max_idle_secs=60", "run", "--color=no", "--curses=no", "--noshow_progress", crate::project::CACHE].map(String::from).into_iter().chain([format!("//{}:{}.dev", krate.package, krate.name)]).collect()
+/// Bazel's arguments to check a crate's proofs in the lab, or only those of
+/// functions whose name starts with `only`. Its server there leaves by itself
+/// soon after the last check.
+pub fn lab_args(krate: &crate::promise::Crate, only: Option<&str>) -> Vec<String> {
+    let some = only.into_iter().flat_map(|o| ["--", "--only", o, "--no-callees"].map(String::from));
+    ["--max_idle_secs=60", "run", "--color=no", "--curses=no", "--noshow_progress", crate::project::CACHE].map(String::from).into_iter().chain([format!("//{}:{}.dev", krate.package, krate.name)]).chain(some).collect()
 }
 
 /// Rattle's own guide for writing it, for the AI.
