@@ -37,6 +37,20 @@ person can tell, whoever wrote the code. **Promises** (over the editor, Ctrl+Shi
 - **Receipt**: what the last build proved, what is assumed or left out, which promises nobody
   approved, and what no proof covers. It saves as `RECEIPT.md`.
 
+**`rtide check`** asks the same in a terminal, with no window: for a script, a git hook, or whoever
+(or whatever) writes your code. It fails if an approved promise was changed or removed, if Rattle
+can't prove the code, or if the build would prove less than it seems to.
+
+```sh
+rtide check                     # the project around this folder; or: rtide check FOLDER
+rtide check --assume NAME       # accepts one of BUILD.bazel's `axioms`, else each one fails
+```
+
+Before each push: an executable `.git/hooks/pre-push` with the lines `#!/bin/sh` and `exec rtide check`.
+
+It exits with 0 (kept), 1 (not kept, or not known) or 2 (wrong command). It trusts `promises.lock`,
+`.bazelrc` and your Rattle checkout: look at any change to those yourself.
+
 **Local AI, if you want it**: with a local AI server (OpenAI-style API on `127.0.0.1:7844`) running, a
 model can explain a promise, draft one from your words, or change a function's body and `proofs/`
 until Rattle proves it. rtide throws away an answer that touches a contract, shows you the rest as a
@@ -92,7 +106,7 @@ ax build rtide    # an installable app for this OS
 
 The app is `src/` (`lib.rs`: the saved `Ide` cell; `ui/`: the window; `doctor.rs`: the
 readiness checks; `project.rs`: the project template, targets and commands; `promise.rs`: contracts,
-their traps and approvals; `attack.rs`; `receipt.rs`; `ai.rs`: the local AI; `highlight.rs`;
+their traps and approvals; `attack.rs`; `receipt.rs`; `check.rs`: `rtide check`; `ai.rs`: the local AI; `highlight.rs`;
 `sys.rs`: files and jobs; `layout.rs`: panel sizes). `app/` is its launcher, `aio.toml` its config.
 
 ## License

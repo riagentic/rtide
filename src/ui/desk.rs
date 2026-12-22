@@ -5,6 +5,7 @@
 use super::center::go_to;
 use super::{JOB, refresh, save};
 use crate::attack::{self, Attack, Ended};
+use crate::book::Book;
 use crate::highlight::{self, Lang};
 use crate::prelude::*;
 use crate::promise::{self, Clause, Crate, Lock, Locks, Promise};
@@ -14,45 +15,6 @@ use aio::kit::{Alert, Button, EmptyState, Size, Tone, Variant, toast, use_interv
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-/// All that is read of the project for the desk.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Book {
-    root: String,
-    sources: Vec<(String, String)>,
-    crates: Vec<Crate>,
-    all: Vec<Promise>,
-    locks: Locks,
-    axioms: Vec<String>,
-    digest: u64,
-}
-
-impl Book {
-    fn read(root: String) -> Self {
-        let sources = sys::sources(&root, &sys::list_tree(&root));
-        let builds: Vec<(String, String)> = sources
-            .iter()
-            .filter(|(p, _)| matches!(p.rsplit('/').next(), Some("BUILD.bazel" | "BUILD")))
-            .map(|(p, t)| (p.rsplit_once('/').map_or("", |(d, _)| d).to_string(), t.clone()))
-            .collect();
-        let crates = promise::crates(&builds);
-        let locks = promise::read_locks(&sys::read_opt(&format!("{root}/{}", promise::LOCK_FILE)).unwrap_or_default());
-        Book { all: promise::promises(&sources, &crates), axioms: sys::assumed(&root, &crates), digest: receipt::digest(&sources), root, sources, crates, locks }
-    }
-
-    fn text(&self, path: &str) -> &str {
-        self.sources.iter().find(|(p, _)| p == path).map_or("", |(_, t)| t)
-    }
-
-    fn body(&self, p: &Promise) -> &str {
-        self.text(&p.path).get(p.body.0..p.body.1).unwrap_or("")
-    }
-
-    /// What an answer about `p` was about: any change makes it old.
-    fn about(&self, p: &Promise) -> String {
-        format!("{}\n{}", p.approved_text(), self.body(p))
-    }
-}
 
 /// Attacks tried on a promise, in order; `None`: still to come.
 #[derive(Clone, Debug, Default, PartialEq)]

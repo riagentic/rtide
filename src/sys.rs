@@ -474,16 +474,16 @@ pub enum Msg {
     Done(String, bool),
 }
 
-/// Starts `program` in `cwd`, its output as messages; the handle aborts it
-/// (the program's whole tree dies with it).
 /// A job as `env` runs it: without the foreign environment (`doctor::FOREIGN_ENV`),
 /// and below the window's priority, so a build on every core leaves it
 /// responsive (Bazel's server, started by this client, inherits both).
-fn job_args(program: &str, args: &[String]) -> Vec<String> {
+pub fn job_args(program: &str, args: &[String]) -> Vec<String> {
     let unset = crate::doctor::FOREIGN_ENV.iter().flat_map(|k| ["-u".to_string(), k.to_string()]);
     unset.chain(["nice", "-n", "10", program].map(String::from)).chain(args.iter().cloned()).collect()
 }
 
+/// Starts `program` in `cwd`, its output as messages; the handle aborts it
+/// (the program's whole tree dies with it).
 ///
 /// `input` gives it lines typed for it, then (`None`) their end; without it
 /// the program reads nothing.

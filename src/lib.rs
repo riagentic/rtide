@@ -8,6 +8,8 @@
 
 pub mod ai;
 pub mod attack;
+pub mod book;
+pub mod check;
 pub mod doctor;
 pub mod edit;
 pub mod highlight;

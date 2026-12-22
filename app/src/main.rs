@@ -4,6 +4,11 @@
 use aio_shell::Start;
 
 fn main() -> std::io::Result<()> {
+    // `rtide check`: an answer in the terminal, no window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = app::check::command(&args) {
+        std::process::exit(code);
+    }
     let cfg = aio::config!();
     let Start::Run(dirs) = aio_shell::start(&cfg, aio::app_version!())? else { return Ok(()) };
     _ = app::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);

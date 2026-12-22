@@ -1,0 +1,337 @@
+//! `rtide check`: whether a project still keeps the promises a person
+//! approved. No window and no AI: an answer in words and an exit code, for a
+//! script, a git hook or an agent to stop on.
+use crate::book::Book;
+use crate::promise::{self, Crate, LOCK_FILE, Lock, Promise};
+use crate::sys;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const HELP: &str = "\
+rtide: a desktop IDE and promise desk for Rattle
+
+  rtide                              opens the window
+  rtide check [FOLDER] [--assume NAME]...
+                                     checks the project in FOLDER (or around this folder)
+                                     against the promises approved in its promises.lock
+
+check fails if an approved promise was changed or removed, if Rattle can't prove the
+code, or if the build assumes something without proof (`axioms`). --assume allows one
+such assumption, by the name it has in BUILD.bazel.
+
+Exit codes: 0 kept, 1 not kept or not known, 2 wrong command.
+";
+
+/// What the command line asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Help,
+    Check { folder: String, assume: Vec<String> },
+}
+
+/// The command in the arguments; `None`: the window's.
+pub fn parse(args: &[String]) -> Option<Result<Ask, String>> {
+    let (first, rest) = args.split_first()?;
+    if matches!(first.as_str(), "--help" | "-h" | "help") {
+        return Some(Ok(Ask::Help));
+    }
+    (first == "check").then(|| {
+        let (mut folder, mut assume, mut rest) = (None, vec![], rest.iter());
+        while let Some(a) = rest.next() {
+            match a.as_str() {
+                "--help" | "-h" => return Ok(Ask::Help),
+                "--assume" => assume.push(rest.next().ok_or("--assume needs a name.")?.clone()),
+                a if a.starts_with('-') => return Err(format!("check has no option {a}.")),
+                a if folder.is_none() => folder = Some(a.to_string()),
+                a => return Err(format!("One folder at a time: what is {a}?")),
+            }
+        }
+        Ok(Ask::Check { folder: folder.unwrap_or_else(|| ".".into()), assume })
+    })
+}
+
+/// Does what the arguments ask and gives the exit code; `None`: open the window.
+pub fn command(args: &[String]) -> Option<i32> {
+    Some(match parse(args)? {
+        Ok(Ask::Help) => {
+            print!("{HELP}");
+            0
+        }
+        Ok(Ask::Check { folder, assume }) => match project_at(&folder) {
+            Ok(root) => match check(&root, &assume) {
+                Ok(kept) => {
+                    println!("{kept}");
+                    0
+                }
+                Err(why) => {
+                    println!("{}\nfailed", why.join("\n"));
+                    1
+                }
+            },
+            Err(e) => usage(&e),
+        },
+        Err(e) => usage(&e),
+    })
+}
+
+fn usage(e: &str) -> i32 {
+    eprintln!("{e}\nSee: rtide --help");
+    2
+}
+
+/// The Rattle project in `folder` or the nearest around it.
+fn project_at(folder: &str) -> Result<PathBuf, String> {
+    let at = std::fs::canonicalize(folder).map_err(|e| format!("{folder}: {e}"))?;
+    at.ancestors().find(|d| d.join("MODULE.bazel").is_file()).map(Path::to_path_buf).ok_or_else(|| format!("No project (MODULE.bazel) in {folder} or around it."))
+}
+
+/// What is kept, or everything that is wrong.
+fn check(root: &Path, assume: &[String]) -> Result<String, Vec<String>> {
+    let one = |e: String| vec![e];
+    let read = || Book::read(root.to_string_lossy().into_owned());
+    let book = read();
+    // The cheap questions first: no build can help a promise that is gone.
+    none(broken(&book))?;
+    let labels: Vec<String> = approved(&book).filter_map(|p| promise::crate_of(&p.path, &book.crates)).map(label).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let rules = rules(&bazel(root, &query_args(), true).map_err(one)?, &book.root);
+    none(loose(&book, &rules, assume))?;
+    eprintln!("Asking Rattle to prove the code…");
+    bazel(root, &build_args(&labels), false).map_err(one)?;
+    if read().digest != book.digest {
+        return Err(one("✗ The code changed while it was checked: check again.".into()));
+    }
+    Ok(kept(&book))
+}
+
+fn none(wrong: Vec<String>) -> Result<(), Vec<String>> {
+    if wrong.is_empty() { Ok(()) } else { Err(wrong) }
+}
+
+fn approved(book: &Book) -> impl Iterator<Item = &Promise> {
+    book.all.iter().filter(|p| book.locks.contains_key(&p.id))
+}
+
+fn label(c: &Crate) -> String {
+    format!("//{}:{}", c.package, c.name)
+}
+
+/// Every rule of the project as Bazel worked it out: macros and variables in
+/// a BUILD file can't hide what they say.
+fn query_args() -> Vec<String> {
+    ["query", "--color=no", "--curses=no", "--noshow_progress", "--output=build", "kind(rule, //...:all)"].map(String::from).to_vec()
+}
+
+/// The approved crates by name: `//...` leaves out those tagged `manual`. The
+/// flags take back what a .bazelrc could use to leave a proof out.
+fn build_args(labels: &[String]) -> Vec<String> {
+    let fixed = ["build", "--color=no", "--curses=no", "--noshow_progress", "--ui_event_filters=-info,-debug", "--build", "--run_validations", "--build_tag_filters=", "--", "//..."];
+    fixed.into_iter().map(String::from).chain(labels.iter().cloned()).collect()
+}
+
+/// Runs Bazel in the project, its messages shown as they come: its output, if wanted.
+fn bazel(root: &Path, args: &[String], output: bool) -> Result<String, String> {
+    let out = Command::new("env")
+        .args(sys::job_args("bazel", args))
+        .env("PATH", sys::path_env(&sys::home()))
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(if output { Stdio::piped() } else { Stdio::null() })
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("✗ Couldn't start Bazel: {e}"))?;
+    match (out.status.success(), output) {
+        (true, _) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        (false, true) => Err("✗ Bazel can't read this project (see above). On a new machine, open it in rtide once and press Repair.".into()),
+        (false, false) => Err("✗ The code isn't proved (see above).".into()),
+    }
+}
+
+/// What the files alone show to be wrong.
+fn broken(book: &Book) -> Vec<String> {
+    if book.locks.is_empty() {
+        return vec![format!("✗ No approved promises in {LOCK_FILE}: approve them in rtide (Promises, Ctrl+Shift+P).")];
+    }
+    let changed = approved(book).filter(|p| promise::lock(p, &book.locks) == Lock::Changed).map(|p| {
+        let lines = promise::near(&promise::diff(&book.locks[&p.id], &p.approved_text()));
+        let diff: String = lines.iter().map(|(c, l)| format!("\n    {c} {l}")).collect();
+        format!("✗ {} changed since it was approved ({}:{}):{diff}", p.id, p.path, p.line)
+    });
+    let gone = promise::gone(&book.all, &book.locks).into_iter().map(|id| format!("✗ {id} was approved, but it is gone."));
+    let apart = approved(book).filter(|p| !built(book, p)).map(|p| format!("✗ {} is in {}, which no `mod` brings into its crate: it isn't built.", p.id, p.path));
+    changed.chain(gone).chain(apart).collect()
+}
+
+/// Whether each file above a promise's own names the next with `mod`.
+fn built(book: &Book, p: &Promise) -> bool {
+    let package = promise::crate_of(&p.path, &book.crates).map_or("", |c| &c.package);
+    let inside = p.path.strip_prefix(package).unwrap_or(&p.path).trim_start_matches('/').trim_start_matches("src/");
+    let inside = inside.rsplit_once('.').map_or(inside, |(s, _)| s);
+    let modules: Vec<&str> = inside.strip_suffix("/mod").unwrap_or(inside).split('/').collect();
+    if matches!(modules[..], ["main" | "lib"]) {
+        return true;
+    }
+    let src = if package.is_empty() { "src".to_string() } else { format!("{package}/src") };
+    (0..modules.len()).all(|n| {
+        let above = modules[..n].join("/");
+        let files = if n == 0 { ["main".to_string(), "lib".into()] } else { [above.clone(), format!("{above}/mod")] };
+        let names = |line: &str| line.trim().strip_suffix(';').is_some_and(|l| l.strip_suffix(modules[n]).is_some_and(|l| l.trim_end().ends_with("mod")) && !l.starts_with("//"));
+        files.iter().flat_map(|f| [format!("{src}/{f}.rt"), format!("{src}/{f}.rs")]).any(|f| book.text(&f).lines().any(names))
+    })
+}
+
+/// A build rule, as far as it says what is proved.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Rule {
+    label: String,
+    unproved: bool,
+    left_out: Vec<String>,
+    /// `proves_on_build = False`: a build of it checks no proof.
+    unchecked: bool,
+    axioms: Vec<String>,
+    root: String,
+}
+
+/// The rules in what `bazel query --output=build` prints for the project in `root`.
+fn rules(text: &str, root: &str) -> Vec<Rule> {
+    let (mut out, mut package, mut rule) = (vec![], "", None::<Rule>);
+    for l in text.lines() {
+        // `# /root/package/BUILD.bazel:3:14`, before each rule.
+        let file = l.strip_prefix("# ").and_then(|l| l.strip_prefix(root)?.strip_prefix('/')?.split(':').next());
+        if let Some(at) = file.and_then(|f| f.strip_suffix("BUILD.bazel").or_else(|| f.strip_suffix("BUILD"))) {
+            package = at.trim_end_matches('/');
+        } else if l == ")" {
+            out.extend(rule.take());
+        } else if !l.starts_with(['#', ' ']) && l.ends_with('(') {
+            rule = Some(Rule::default());
+        } else if let (Some(r), Some((name, value))) = (&mut rule, l.trim().trim_end_matches(',').split_once(" = ")) {
+            let texts = || value.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
+            match name {
+                "name" => r.label = format!("//{package}:{}", texts().concat()),
+                "proved" => r.unproved = value == "False",
+                "proves_on_build" => r.unchecked = value == "False",
+                "unproved" => r.left_out = texts(),
+                "axioms" => r.axioms = texts(),
+                "root" => r.root = texts().concat(),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Where a build that ends well would prove less than it seems to.
+fn loose(book: &Book, rules: &[Rule], assume: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    for c in &book.crates {
+        if !approved(book).any(|p| promise::crate_of(&p.path, &book.crates) == Some(c)) {
+            continue;
+        }
+        let label = label(c);
+        // A program with foreign code is two rules: its crate's says what is proved.
+        let of: Vec<&Rule> = rules.iter().filter(|r| r.label == label || r.label == format!("{label}.crate")).collect();
+        let roots = ["main.rt", "lib.rt", "main.rs", "lib.rs"].map(|f| format!("//{}:src/{f}", c.package));
+        if of.is_empty() {
+            out.push(format!("✗ Bazel has no {label}."));
+        } else if of.iter().any(|r| r.unproved) != c.unproved || of.iter().flat_map(|r| &r.left_out).ne(&c.left_out) {
+            out.push(format!("✗ {label} leaves out proofs in a way its approved promises don't say."));
+        } else if of.iter().any(|r| !r.root.is_empty() && !roots.contains(&r.root)) {
+            out.push(format!("✗ {label} is built from another file than src/main or src/lib."));
+        }
+    }
+    // The rules made beside it say the same.
+    let own = |r: &&Rule| !r.label.ends_with(".dev") && !r.label.ends_with(".tests");
+    out.extend(rules.iter().filter(|r| r.unchecked).filter(own).map(|r| format!("✗ {} has `proves_on_build = False`: its proofs aren't checked.", r.label)));
+    let assumed: std::collections::BTreeSet<&String> = rules.iter().flat_map(|r| &r.axioms).filter(|a| !assume.contains(a)).collect();
+    out.extend(assumed.into_iter().map(|a| format!("✗ {a} is assumed without proof (`axioms`). If you accept that: --assume '{a}'")));
+    out
+}
+
+/// The answer when all is well.
+fn kept(book: &Book) -> String {
+    let (bare, proved): (Vec<&Promise>, Vec<&Promise>) = approved(book).partition(|p| p.is("unproved"));
+    let new = book.all.iter().filter(|p| !p.clauses.is_empty() && promise::lock(p, &book.locks) == Lock::New).count();
+    let note = |n: usize, what: &str| if n == 0 { String::new() } else { format!("· {n} {what}\n") };
+    format!(
+        "{}{}✓ {} approved, unchanged and proved\nok",
+        note(bare.len(), "approved as unproved: nothing checks that the code keeps them"),
+        note(new, "not approved yet"),
+        proved.len()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::promise::Locks;
+
+    const BUILD: &str = "rattle_binary(\n    name = \"a\",\n)\n";
+    const DEEP: &str = "pub fn f(x: u8) -> u8 ensures { result ≡ x } { x }";
+
+    fn files(main: &str, deep: &str, build: &str) -> Vec<(String, String)> {
+        [("BUILD.bazel", build), ("src/main.rt", main), ("src/m/deep.rt", deep), ("src/m.rt", "pub mod deep;")].map(|(p, t)| (p.to_string(), t.to_string())).to_vec()
+    }
+
+    fn locks(files: Vec<(String, String)>) -> Locks {
+        Book::of(files, Locks::new()).all.iter().map(|p| (p.id.clone(), p.approved_text())).collect()
+    }
+
+    fn asked(args: &str) -> Option<Result<Ask, String>> {
+        parse(&args.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_its_own_words_are_commands() {
+        assert_eq!(asked(""), None);
+        assert_eq!(asked("--hidden"), None, "the window's own flags stay its own");
+        assert_eq!(asked("--help"), Some(Ok(Ask::Help)));
+        assert_eq!(asked("check"), Some(Ok(Ask::Check { folder: ".".into(), assume: vec![] })));
+        assert_eq!(asked("check p --assume a::ffi --assume b"), Some(Ok(Ask::Check { folder: "p".into(), assume: vec!["a::ffi".into(), "b".into()] })));
+        for bad in ["check --asume x", "check --assume", "check a b"] {
+            assert!(asked(bad).unwrap().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_changed_gone_or_unbuilt_promise_is_broken() {
+        let good = files("mod m;", DEEP, BUILD);
+        let locks = locks(good.clone());
+        assert_eq!(locks.keys().collect::<Vec<_>>(), ["a::m::deep::f"]);
+        let broken = |f| broken(&Book::of(f, locks.clone()));
+        assert_eq!(broken(good), Vec::<String>::new());
+        assert_eq!(broken(files("mod m;", &DEEP.replace("{ x }", "{ x + 0 }"), BUILD)), Vec::<String>::new(), "code may change");
+        let changed = broken(files("mod m;", &DEEP.replace("≡ x", "≤ x"), BUILD));
+        assert!(changed[0].contains("changed since") && changed[0].contains("    - ") && changed[0].contains("≤ x"), "{changed:?}");
+        assert!(broken(files("mod m;", "", BUILD))[0].contains("it is gone"));
+        assert!(broken(files("// mod m;", DEEP, BUILD))[0].contains("isn't built"));
+        assert!(broken(files("mod m;", DEEP, &BUILD.replace("\",", "\", proved = False,")))[0].contains("#[unproved]"));
+        assert!(super::broken(&Book::of(files("mod m;", DEEP, BUILD), Locks::new()))[0].contains("No approved"), "a lost lock file is no pass");
+    }
+
+    #[test]
+    fn a_build_that_proves_less_is_no_pass() {
+        let f = files("mod m;", DEEP, BUILD);
+        let book = Book::of(f.clone(), locks(f));
+        let rule = |more: &str| rules(&format!("# /p/BUILD.bazel:3:14\n_binary(\n  name = \"a\",\n{more}  root = \"//:src/main.rt\",\n)\n# Rule a instantiated at\n#   /p/x/BUILD.bazel:3:14  in <toplevel>\n\n# /p/low/BUILD.bazel:1:1\n_library(\n  name = \"b\",\n  axioms = [],\n)\n"), "/p");
+        let wrong = |more: &str, assume: &[String]| loose(&book, &rule(more), assume).join("\n");
+        assert_eq!(rule("").iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["//:a", "//low:b"]);
+        assert_eq!(wrong("  proved = True,\n  unproved = [],\n", &[]), "");
+        assert!(wrong("  proved = False,\n", &[]).contains("leaves out"));
+        assert!(wrong("  unproved = [\"m\"],\n", &[]).contains("leaves out"));
+        assert!(wrong("  proves_on_build = False,\n", &[]).contains("aren't checked"));
+        assert!(wrong("  axioms = [\"Prim.Axiom.lem\"],\n", &[]).contains("--assume 'Prim.Axiom.lem'"));
+        assert_eq!(wrong("  axioms = [\"Prim.Axiom.lem\"],\n", &["Prim.Axiom.lem".into()]), "");
+        assert!(loose(&book, &[], &[])[0].contains("has no //:a"));
+        assert!(loose(&book, &rules("# /p/BUILD.bazel:1:1\n_binary(\n  name = \"a\",\n  root = \"//:src/x.rt\",\n)\n", "/p"), &[])[0].contains("another file"));
+    }
+
+    #[test]
+    fn the_answer_counts_what_is_proved() {
+        let f = files("mod m;\nfn g() -> u8 ensures { result ≡ 1 } { 1 }", DEEP, BUILD);
+        let mut some = locks(f.clone());
+        assert_eq!(kept(&Book::of(f.clone(), some.clone())), "✓ 2 approved, unchanged and proved\nok");
+        some.remove("a::g");
+        assert_eq!(kept(&Book::of(f, some)), "· 1 not approved yet\n✓ 1 approved, unchanged and proved\nok");
+        let f = files("mod m;", DEEP, &BUILD.replace("\",", "\", proved = False,"));
+        assert!(kept(&Book::of(f.clone(), locks(f))).starts_with("· 1 approved as unproved"));
+    }
+}

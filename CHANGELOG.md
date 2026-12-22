@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `rtide check`: says in a terminal, with no window, whether a project keeps its approved promises,
+  and exits with 1 if not, for scripts, git hooks and agents. It fails on a changed or removed
+  promise, on code Rattle can't prove, and on builds that skip proofs or assume things unasked.
+- `rtide --help` prints help; it opened the window.
 - Key hints say Ctrl, not ⌘: rtide runs on Linux only.
 
 ## v0.2.36 — 2026-12-22
